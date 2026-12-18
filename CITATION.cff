@@ -1,0 +1,35 @@
+cff-version: 1.2.0
+title: "panel-coverage-guard: Zero-Dependency Apache 2.0 Verifier for Silent Unassayed CNA Zero-Fills in cBioPortal and AACR GENIE BPC"
+message: "If you use panel-coverage-guard or the 7,402-patient silent zero-fill survival distortion atlas, please cite this release and its DataCite DOI."
+type: software
+version: "1.3.0"
+date-released: "2026-12-19"
+license: Apache-2.0
+doi: 10.7303/syn79158428
+url: "https://supercell.im/benchmark"
+repository-code: "https://github.com/founden-bot/panel-coverage-guard"
+authors:
+  - name: "Supercell Research (O-mega Enterprise, Inc.)"
+keywords:
+  - oncology
+  - cbioportal
+  - aacr-genie
+  - copy-number-alteration
+  - survival-analysis
+  - bioinformatics
+  - panel-coverage
+references:
+  - type: dataset
+    title: "Supercell Open Clinical Oncology Benchmark v1.3"
+    doi: 10.7303/syn79158428
+    url: "https://www.synapse.org/Synapse:syn79158428"
+    year: 2026
+  - type: article
+    title: "AACR Project GENIE: Powering Precision Medicine through an International Consortium"
+    journal: "Cancer Discovery"
+    year: 2017
+    volume: 7
+    issue: 8
+    start: 818
+    end: 831
+    doi: "10.1158/2159-8290.CD-17-0151"
