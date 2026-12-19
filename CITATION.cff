@@ -1,34 +1,41 @@
 cff-version: 1.2.0
-title: "panel-coverage-guard: Zero-Dependency Apache 2.0 Verifier for Silent Unassayed CNA Zero-Fills in cBioPortal and AACR GENIE BPC"
-message: "If you use panel-coverage-guard or the silent zero-fill survival distortion atlases, please cite this release and its DataCite DOI."
-type: software
+message: "If you use Supercell Open Clinical Oncology Benchmark v1.4 or its scoring harness in your research, please cite it using the permanent DataCite DOI below."
+type: dataset
+title: "Supercell Open Clinical Oncology Benchmark v1.4"
 version: "1.4.0"
-date-released: "2026-12-19"
-license: Apache-2.0
-doi: 10.7303/syn79158428
+date-released: "2026-12-18"
+doi: "10.7303/syn79158428"
 url: "https://supercell.im/benchmark"
-repository-code: "https://github.com/founden-bot/panel-coverage-guard"
+repository-artifact: "https://www.synapse.org/Synapse:syn79158428"
+license: "CC-BY-NC-4.0"
 authors:
   - name: "Supercell Research (O-mega Enterprise, Inc.)"
+    website: "https://supercell.im"
 keywords:
-  - oncology
-  - cbioportal
-  - aacr-genie
-  - copy-number-alteration
-  - survival-analysis
-  - bioinformatics
-  - panel-coverage
+  - "precision oncology"
+  - "molecular tumour board"
+  - "clinical decision support"
+  - "MSK-CHORD"
+  - "complete-loss zygosity"
+  - "homozygous deletion"
+  - "PTEN"
+  - "MTAP"
+  - "KEAP1"
+identifiers:
+  - type: doi
+    value: "10.7303/syn79158428"
+    description: "Permanent DataCite DOI minted via Sage Bionetworks Synapse (syn79158428)"
+  - type: url
+    value: "https://bio.tools/supercell_oncology_benchmark"
+    description: "ELIXIR bio.tools bioinformatics registry entry (biotools:supercell_oncology_benchmark)"
+  - type: url
+    value: "https://fairsharing.org/9544"
+    description: "FAIRsharing life-sciences database registry entry (FAIRsharing:9544)"
 references:
   - type: dataset
-    title: "Supercell Open Clinical Oncology Benchmark v1.3"
-    doi: 10.7303/syn79158428
-    url: "https://www.synapse.org/Synapse:syn79158428"
-    year: 2026
-  - type: article
-    title: "Automated real-world data integration improves cancer outcome prediction"
-    journal: "Nature"
-    year: 2024
-    doi: "10.1038/s41586-024-08167-5"
+    title: "Cybergenic Preclinical Model Fidelity and Complete-Loss TSG Zygosity Atlas"
+    doi: "10.57967/hf/12552"
+    url: "https://cybergenic.im/fidelity-atlas"
   - type: article
     title: "AACR Project GENIE: Powering Precision Medicine through an International Consortium"
     journal: "Cancer Discovery"
