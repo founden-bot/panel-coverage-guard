@@ -1,43 +1,80 @@
-source("bioconductor-cBioPortalData-maskUnassayedCNA.R")
-
-# Build synthetic multi-panel CNA matrix mirroring IMPACT341 + IMPACT468 + HUGO rename
-mat <- matrix(
-    c(
-        # S1(P341) S2(P341) S3(P468) S4(P468) S5(P_NA)
-         0L,        0L,      -2L,      0L,     NA_integer_, # MTAP: off P341, on P468
-         2L,        0L,       0L,      2L,     0L,          # KRAS: on both panels
-         0L,        2L,       0L,      0L,     0L,          # NSD3: alias (off P341 list, empirical 2 on S2)
-         0L,        0L,       2L,      0L,     0L           # AGO2: off P341, on P468
-    ),
-    nrow = 4, byrow = TRUE,
-    dimnames = list(
-        c("MTAP", "KRAS", "NSD3", "AGO2"),
-        c("S1", "S2", "S3", "S4", "S5")
+.cnaExample <- function() {
+    matrix(
+        c(
+            0L, 0L, -2L, 0L, NA_integer_,
+            2L, 0L,  0L, 2L,  0L,
+            0L, 2L,  0L, 0L,  0L,
+            0L, 0L,  2L, 0L,  0L
+        ),
+        nrow = 4, byrow = TRUE,
+        dimnames = list(
+            c("MTAP", "KRAS", "NSD3", "AGO2"),
+            c("S1", "S2", "S3", "S4", "S5")
+        )
     )
+}
+.panelsExample <- c(S1 = "P341", S2 = "P341", S3 = "P468", S4 = "P468")
+.genesExample <- list(
+    P341 = c("KRAS", "WHSC1L1"),
+    P468 = c("KRAS", "MTAP", "NSD3", "AGO2")
 )
-sample_panels <- c(S1 = "IMPACT341", S2 = "IMPACT341", S3 = "IMPACT468", S4 = "IMPACT468")
-panel_genes <- list(
-    IMPACT341 = c("KRAS", "WHSC1L1"),
-    IMPACT468 = c("KRAS", "MTAP", "NSD3", "AGO2")
-)
 
-res <- mask_cna_matrix_by_panel(mat, sample_panels, panel_genes, alias_guard = TRUE)
-m <- res$matrix
+test_that(".maskCNAMatrix masks zeros of genes off a sample's panel", {
+    res <- .maskCNAMatrix(.cnaExample(), .panelsExample, .genesExample)
+    m <- res[["matrix"]]
+    ## MTAP and AGO2 are not on P341: its zeros become NA
+    expect_true(all(is.na(m[c("MTAP", "AGO2"), c("S1", "S2")])))
+    ## calls on the panel are unchanged
+    expect_identical(m["MTAP", "S3"], -2L)
+    expect_identical(m["MTAP", "S4"], 0L)
+    expect_identical(m["AGO2", "S3"], 2L)
+    ## KRAS is on both panels
+    expect_identical(m["KRAS", ], .cnaExample()["KRAS", ])
+    ## S5 has no panel and is left alone
+    expect_identical(m[, "S5"], .cnaExample()[, "S5"])
+    ## NSD3 has a non-zero call on P341 (as WHSC1L1), so it is skipped
+    expect_identical(m["NSD3", ], .cnaExample()["NSD3", ])
+    s <- res[["summary"]]
+    expect_identical(s[["masked"]], 4L)
+    expect_identical(s[["genes"]], c("MTAP", "AGO2"))
+    expect_identical(s[["skipped"]], "NSD3")
+})
 
-# Test 1: Unassayed 0s on MTAP and AGO2 for S1, S2 converted to NA
-stopifnot(is.na(m["MTAP", "S1"]), is.na(m["MTAP", "S2"]))
-stopifnot(is.na(m["AGO2", "S1"]), is.na(m["AGO2", "S2"]))
-# Test 2: Assayed calls on IMPACT468 and KRAS untouched
-stopifnot(identical(m["MTAP", "S3"], -2L), identical(m["MTAP", "S4"], 0L))
-stopifnot(identical(m["KRAS", "S1"], 2L), identical(m["KRAS", "S2"], 0L))
-stopifnot(identical(m["AGO2", "S3"], 2L), identical(m["AGO2", "S4"], 0L))
-# Test 3: Explicit NA on S5 preserved
-stopifnot(is.na(m["MTAP", "S5"]))
-# Test 4: HUGO alias guard skips NSD3 (empirical 2 on S2 -> not masked!)
-stopifnot(identical(m["NSD3", "S1"], 0L), identical(m["NSD3", "S2"], 2L))
-stopifnot(identical(res$summary$genes_skipped_alias_guard, "NSD3"))
-# Test 5: Exact summary counts (4 silent zeros masked across 2 genes)
-stopifnot(identical(res$summary$silent_zeros_masked, 4L))
-stopifnot(identical(res$summary$genes_masked, 2L))
+test_that(".maskCNAMatrix masks NSD3 when skipNonZero = FALSE", {
+    res <- .maskCNAMatrix(
+        .cnaExample(), .panelsExample, .genesExample, skipNonZero = FALSE
+    )
+    expect_true(is.na(res[["matrix"]]["NSD3", "S1"]))
+    expect_identical(res[["matrix"]]["NSD3", "S2"], 2L)
+    expect_identical(res[["summary"]][["masked"]], 5L)
+})
 
-cat("ALL 5 BASE-R UNIT TESTS PASSED (mask_cna_matrix_by_panel)\n")
+test_that(".maskCNAMatrix leaves data without known panels unchanged", {
+    res <- .maskCNAMatrix(.cnaExample(), c(S1 = "OTHER"), .genesExample)
+    expect_identical(res[["matrix"]], .cnaExample())
+    expect_identical(res[["summary"]][["masked"]], 0L)
+})
+
+test_that("maskUnassayedCNA updates the CNA assay of a MultiAssayExperiment", {
+    se <- SummarizedExperiment::SummarizedExperiment(
+        assays = list(cna = .cnaExample())
+    )
+    mae <- MultiAssayExperiment::MultiAssayExperiment(
+        experiments = MultiAssayExperiment::ExperimentList(cna = se),
+        metadata = list(gene_panel_matrix = S4Vectors::DataFrame(
+            SAMPLE_ID = paste0("S", 1:5),
+            mutations = c("P341", "P341", "P468", "P468", NA),
+            cna = c("P341", "P341", "P468", "P468", NA)
+        ))
+    )
+    out <- maskUnassayedCNA(mae, panelGenes = .genesExample)
+    m <- SummarizedExperiment::assay(out[["cna"]])
+    expect_true(all(is.na(m[c("MTAP", "AGO2"), c("S1", "S2")])))
+    expect_identical(S4Vectors::metadata(out)[["maskUnassayedCNA"]][["masked"]], 4L)
+    expect_warning(
+        maskUnassayedCNA(MultiAssayExperiment::MultiAssayExperiment(
+            experiments = MultiAssayExperiment::ExperimentList(cna = se)
+        ), panelGenes = .genesExample),
+        "gene_panel_matrix"
+    )
+})

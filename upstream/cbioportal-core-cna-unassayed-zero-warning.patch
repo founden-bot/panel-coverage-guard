@@ -1,5 +1,5 @@
 diff --git a/scripts/importer/validateData.py b/scripts/importer/validateData.py
-index 230a244..b0e6b83 100644
+index 230a244..e8d7cda 100644
 --- a/scripts/importer/validateData.py
 +++ b/scripts/importer/validateData.py
 @@ -56,6 +56,8 @@ PATIENTS_WITH_SAMPLES = None
@@ -91,12 +91,12 @@ index 230a244..b0e6b83 100644
 +        total = sum(self._unassayed_zero_counts.values())
 +        top = sorted(self._unassayed_zero_counts.items(), key=lambda kv: -kv[1])
 +        top = top[:self.UNASSAYED_ZERO_REPORT_PAIRS]
-+        pairs = ', '.join('%s on %s (%d)' % (gene, panel, count) for (gene, panel), count in top)
++        pairs = ', '.join('%s not on %s (%d)' % (gene, panel, count) for (gene, panel), count in top)
 +        self.logger.warning(
 +            '%d discrete CNA values are 0 for genes that are not on the '
 +            'sample\'s CNA gene panel. 0 means a measured diploid call; use NA '
 +            'for genes a panel did not assay, otherwise unassayed samples are '
-+            'counted as wild-type. Most affected (Entrez gene id on panel, count)',
++            'counted as wild-type. Most affected (Entrez gene id, sample panel, count)',
 +            total,
 +            extra={'cause': pairs})
  
@@ -167,7 +167,7 @@ index 0000000..dcb1215
 +BRCA1	672	0	0	NA	-1	0
 +ATM	472	0	0	0	0	2
 diff --git a/tests/unit_tests_validate_data.py b/tests/unit_tests_validate_data.py
-index da9e5fb..d8ef93f 100755
+index da9e5fb..870740b 100755
 --- a/tests/unit_tests_validate_data.py
 +++ b/tests/unit_tests_validate_data.py
 @@ -901,6 +901,38 @@ class FeatureWiseValuesTestCase(PostClinicalDataFileTestCase):
@@ -189,7 +189,7 @@ index da9e5fb..d8ef93f 100755
 +        record = record_list[0]
 +        self.assertEqual(logging.WARNING, record.levelno)
 +        self.assertIn('15 discrete CNA values are 0', record.getMessage())
-+        self.assertIn('on TESTPANEL1 (2)', record.cause)
++        self.assertIn('not on TESTPANEL1 (2)', record.cause)
 +
 +    def test_discrete_cna_on_panel_zero_no_warning(self):
 +        """Zeros for genes that are on the sample's CNA panel are measured calls."""

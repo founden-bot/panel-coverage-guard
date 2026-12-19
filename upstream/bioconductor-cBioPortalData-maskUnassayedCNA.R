@@ -1,182 +1,134 @@
-#' Mask silent unassayed discrete CNA zeros using a study's gene panel matrix
-#'
-#' Proposed non-breaking reference helper for waldronlab/cBioPortalData
-#' (companion to cBioPortal/cbioportal-core#244 and Supercell Program 9 M3/M4).
-#'
-#' In multi-panel targeted clinical cohorts (MSK-IMPACT, Dana-Farber DFCI-ONCOPANEL,
-#' hybrid ctDNA+tissue studies), data_cna.txt encodes unassayed off-panel genes as 0
-#' (diploid) rather than NA, while data_gene_panel_matrix.txt (already stored by
-#' cBioDataPack() in metadata(mae)$gene_panel_matrix) records each sample's panel.
-#'
-#' @param cna_mat Numeric or integer matrix (genes x samples) of discrete CNA calls.
-#' @param sample_panels Named character vector mapping sample IDs -> gene panel IDs.
-#' @param panel_genes Named list mapping gene panel ID -> character vector of HUGO symbols.
-#' @param alias_guard Logical(1). When TRUE (default), skips masking any gene that has
-#'   >=1 empirical non-zero CNA call on an unassayed panel (protecting HUGO renames
-#'   such as WHSC1L1/NSD3 from false masking).
-#' @return A list with elements:
-#'   - `matrix`: masked matrix with verified unassayed 0 cells converted to NA
-#'   - `summary`: list of aggregate audit counts (silent_zeros_masked, genes_masked,
-#'     genes_skipped_alias_guard, panels_used)
-mask_cna_matrix_by_panel <- function(
-    cna_mat,
-    sample_panels,
-    panel_genes,
-    alias_guard = TRUE
-) {
-    if (!is.matrix(cna_mat)) {
-        stop("'cna_mat' must be a matrix (genes x samples).")
-    }
-    genes <- rownames(cna_mat)
-    samples <- colnames(cna_mat)
-    if (is.null(genes) || is.null(samples)) {
-        stop("'cna_mat' must have row names (gene symbols) and column names (sample IDs).")
-    }
+# R/maskUnassayedCNA.R as proposed in waldronlab/cBioPortalData#110 (closes #109).
+# The full change (NAMESPACE, man/maskUnassayedCNA.Rd, NEWS.md, tests) is in that pull request;
+# its tests are in upstream/test_maskUnassayedCNA.R here.
 
-    genes_upper <- toupper(trimws(genes))
-    panel_sets <- lapply(panel_genes, function(g) unique(toupper(trimws(as.character(g)))))
-
-    sample_panel_vec <- unname(as.character(sample_panels[samples]))
-    valid_panels <- intersect(unique(sample_panel_vec[!is.na(sample_panel_vec)]), names(panel_sets))
-
-    out <- cna_mat
-    total_masked <- 0L
-    genes_masked <- 0L
-    genes_skipped_alias <- character(0)
-
-    if (length(valid_panels) < 1L) {
-        return(list(
-            matrix = out,
-            summary = list(
-                silent_zeros_masked = 0L,
-                genes_masked = 0L,
-                genes_skipped_alias_guard = character(0),
-                panels_used = character(0)
-            )
-        ))
-    }
-
-    # Precompute sample indices per valid panel
-    panel_cols <- lapply(stats::setNames(valid_panels, valid_panels), function(pid) {
-        which(!is.na(sample_panel_vec) & sample_panel_vec == pid)
-    })
-
-    for (gi in seq_along(genes_upper)) {
-        sym <- genes_upper[gi]
-        off_cols <- integer(0)
-        on_cols <- integer(0)
-        for (pid in valid_panels) {
-            cols <- panel_cols[[pid]]
-            if (sym %in% panel_sets[[pid]]) {
-                on_cols <- c(on_cols, cols)
-            } else {
-                off_cols <- c(off_cols, cols)
-            }
-        }
-        if (length(off_cols) == 0L || length(on_cols) == 0L) {
-            next
-        }
-        vals <- out[gi, off_cols]
-        is_na <- is.na(vals)
-        is_zero <- !is_na & (vals == 0)
-        is_nonzero <- !is_na & (vals != 0)
-
-        if (isTRUE(alias_guard) && any(is_nonzero)) {
-            genes_skipped_alias <- c(genes_skipped_alias, genes[gi])
-            next
-        }
-        n_mask <- sum(is_zero)
-        if (n_mask > 0L) {
-            out[gi, off_cols[is_zero]] <- NA
-            total_masked <- total_masked + as.integer(n_mask)
-            genes_masked <- genes_masked + 1L
-        }
-    }
-
-    list(
-        matrix = out,
-        summary = list(
-            silent_zeros_masked = total_masked,
-            genes_masked = genes_masked,
-            genes_skipped_alias_guard = genes_skipped_alias,
-            panels_used = valid_panels
-        )
+## Set to NA the 0 calls of genes that a sample's gene panel did not assay.
+## `cna` is a genes x samples matrix of discrete calls with gene symbols as row
+## names, `samplePanels` a named character vector (sample ID -> panel ID) and
+## `panelGenes` a named list (panel ID -> gene symbols). A gene is masked only
+## in samples whose panel lacks it, and only where it is on at least one other
+## panel in the data. With `skipNonZero = TRUE`, a gene that has a non-zero
+## call in any sample whose panel lacks it is left alone: the call shows it was
+## measured there (for example under an older gene symbol).
+.maskCNAMatrix <- function(cna, samplePanels, panelGenes, skipNonZero = TRUE) {
+    if (!is.matrix(cna) || is.null(rownames(cna)) || is.null(colnames(cna)))
+        stop("'cna' must be a matrix with gene row names and sample column names")
+    genes <- toupper(trimws(rownames(cna)))
+    panelSets <- lapply(panelGenes, function(g) unique(toupper(trimws(g))))
+    panelOf <- unname(as.character(samplePanels[colnames(cna)]))
+    panels <- intersect(unique(panelOf[!is.na(panelOf)]), names(panelSets))
+    summary <- list(
+        masked = 0L, genes = character(0L), skipped = character(0L),
+        panels = panels
     )
+    if (!length(panels))
+        return(list(matrix = cna, summary = summary))
+    panelCols <- lapply(
+        stats::setNames(panels, panels), function(p) which(panelOf %in% p)
+    )
+    for (i in seq_along(genes)) {
+        onPanel <- vapply(
+            panels, function(p) genes[[i]] %in% panelSets[[p]], logical(1L)
+        )
+        if (all(onPanel) || !any(onPanel))
+            next
+        off <- unlist(panelCols[!onPanel], use.names = FALSE)
+        vals <- cna[i, off]
+        if (skipNonZero && any(!is.na(vals) & vals != 0)) {
+            summary[["skipped"]] <- c(summary[["skipped"]], rownames(cna)[i])
+            next
+        }
+        zero <- !is.na(vals) & vals == 0
+        if (any(zero)) {
+            cna[i, off[zero]] <- NA
+            summary[["masked"]] <- summary[["masked"]] + sum(zero)
+            summary[["genes"]] <- c(summary[["genes"]], rownames(cna)[i])
+        }
+    }
+    list(matrix = cna, summary = summary)
 }
 
-#' Bioconductor MultiAssayExperiment wrapper for cBioPortalData::cBioDataPack()
+#' Mark discrete copy number calls of genes a panel did not assay as missing
 #'
-#' Reads metadata(mae)$gene_panel_matrix (already retained by cBioDataPack()),
-#' resolves panel gene lists via cBioPortalData::getGenePanels() or a supplied
-#' panel_genes list, and masks verified unassayed off-panel 0 cells in the
-#' discrete CNA assay to NA.
+#' @description In studies sequenced on more than one targeted gene panel,
+#'   the discrete copy number file (`data_cna.txt`) often holds `0` for a
+#'   gene that a sample's panel did not include. In the cBioPortal file
+#'   format `0` is a measured diploid call, so such samples are counted as
+#'   unaltered for that gene. `maskUnassayedCNA` uses the study's gene panel
+#'   matrix to set those calls to `NA`.
 #'
-#' @param mae A MultiAssayExperiment object returned by cBioDataPack().
-#' @param api Optional cBioPortal API object from cBioPortalData::cBioPortal().
-#' @param assay_name Character(1) assay name for discrete CNA (default "cna").
-#' @param panel_genes Optional named list of panelId -> character vector of HUGO symbols.
-#' @param alias_guard Logical(1) HUGO alias guard (default TRUE).
-#' @return Updated MultiAssayExperiment with masked CNA assay and audit summary in metadata.
+#' @details A gene is masked only in samples whose CNA panel does not include
+#'   it, and only when it is on at least one other panel in the study. Non-zero
+#'   calls are never changed. With `skipNonZero = TRUE` (default), a gene with
+#'   any non-zero call in a sample whose panel lacks it is left unchanged,
+#'   because the call shows the gene was measured there (for example, under a
+#'   previous gene symbol). The counts of what was changed are stored in
+#'   `metadata(mae)[["maskUnassayedCNA"]]`.
+#'
+#' @param mae A `MultiAssayExperiment` from `cBioDataPack` that holds the
+#'   study's gene panel matrix in its metadata.
+#' @param api `cBioPortal()` The API object used to obtain panel gene lists
+#'   with `getGenePanel` when `panelGenes` is not given.
+#' @param assayName `character(1)` The name of the discrete copy number assay
+#'   (default "cna").
+#' @param panelGenes `list()` (optional) A named list of character vectors of
+#'   gene symbols, one per gene panel ID. When given, `api` is not used.
+#' @param skipNonZero `logical(1)` Whether to leave a gene unchanged when it
+#'   has a non-zero call in a sample whose panel lacks it (default TRUE).
+#' @param panelMatrix `character(1)` The name of the gene panel matrix in
+#'   `metadata(mae)` (default "gene_panel_matrix").
+#'
+#' @return The `MultiAssayExperiment` with the copy number assay updated.
+#'
+#' @examples
+#' if (interactive()) {
+#'     cbio <- cBioPortal()
+#'     mae <- cBioDataPack("nsclc_pd1_msk_2018")
+#'     maskUnassayedCNA(mae, api = cbio)
+#' }
+#'
+#' @export
 maskUnassayedCNA <- function(
-    mae,
-    api = NULL,
-    assay_name = "cna",
-    panel_genes = NULL,
-    alias_guard = TRUE
+    mae, api, assayName = "cna", panelGenes = NULL, skipNonZero = TRUE,
+    panelMatrix = "gene_panel_matrix"
 ) {
-    if (!requireNamespace("MultiAssayExperiment", quietly = TRUE) ||
-        !requireNamespace("SummarizedExperiment", quietly = TRUE) ||
-        !requireNamespace("S4Vectors", quietly = TRUE)) {
-        stop("Bioconductor packages MultiAssayExperiment, SummarizedExperiment, and S4Vectors are required.")
-    }
-    md <- S4Vectors::metadata(mae)
-    gpm <- md[["gene_panel_matrix"]]
+    md <- metadata(mae)
+    gpm <- md[[panelMatrix]]
     if (is.null(gpm)) {
-        warning("No 'gene_panel_matrix' found in metadata(mae); returning mae unchanged.")
+        warning("No '", panelMatrix, "' in metadata(mae); returning 'mae'")
         return(mae)
     }
-    if (!assay_name %in% names(mae)) {
-        stop(sprintf("Assay '%s' not found in MultiAssayExperiment.", assay_name))
-    }
-
-    cna_col <- grep("cna", colnames(gpm), ignore.case = TRUE, value = TRUE)[1L]
-    id_col <- grep("sample_id", colnames(gpm), ignore.case = TRUE, value = TRUE)[1L]
-    if (is.na(cna_col) || is.na(id_col)) {
-        warning("gene_panel_matrix lacks SAMPLE_ID or CNA panel column; returning mae unchanged.")
+    if (!assayName %in% names(mae))
+        stop("Assay '", assayName, "' not found in 'mae'")
+    gpmNames <- names(gpm)
+    idCol <- gpmNames[toupper(gpmNames) == "SAMPLE_ID"][1L]
+    cnaCol <- grep("cna", gpmNames, ignore.case = TRUE, value = TRUE)[1L]
+    if (is.na(idCol) || is.na(cnaCol)) {
+        warning("No SAMPLE_ID or CNA panel column in '", panelMatrix,
+            "'; returning 'mae'")
         return(mae)
     }
-
-    sp <- stats::setNames(as.character(gpm[[cna_col]]), as.character(gpm[[id_col]]))
-    sp <- sp[!is.na(sp) & nzchar(sp) & toupper(sp) != "NA"]
-    panel_ids <- unique(unname(sp))
-    if (length(panel_ids) < 2L) {
-        return(mae)
-    }
-
-    if (is.null(panel_genes)) {
-        if (is.null(api) || !requireNamespace("cBioPortalData", quietly = TRUE)) {
-            stop("Provide either 'panel_genes' or a cBioPortalData::cBioPortal() 'api' object.")
-        }
-        panel_genes <- stats::setNames(
-            lapply(panel_ids, function(pid) {
-                gp <- cBioPortalData::getGenePanels(api, genePanelId = pid)
-                as.character(gp[["hugoGeneSymbol"]])
-            }),
-            panel_ids
+    samplePanels <- stats::setNames(
+        as.character(gpm[[cnaCol]]), as.character(gpm[[idCol]])
+    )
+    samplePanels <- samplePanels[
+        !is.na(samplePanels) & nzchar(samplePanels) & samplePanels != "NA"
+    ]
+    panelIds <- unique(unname(samplePanels))
+    if (is.null(panelGenes)) {
+        if (missing(api))
+            stop("Provide 'panelGenes' or a valid 'api' from 'cBioPortal()'")
+        panelGenes <- lapply(stats::setNames(panelIds, panelIds), function(p)
+            as.character(getGenePanel(api, genePanelId = p)[["hugoGeneSymbol"]])
         )
     }
-
-    se <- mae[[assay_name]]
-    cna_mat <- SummarizedExperiment::assay(se)
-    res <- mask_cna_matrix_by_panel(
-        cna_mat = cna_mat,
-        sample_panels = sp,
-        panel_genes = panel_genes,
-        alias_guard = alias_guard
+    se <- mae[[assayName]]
+    res <- .maskCNAMatrix(
+        assay(se), samplePanels, panelGenes, skipNonZero = skipNonZero
     )
-    SummarizedExperiment::assay(se) <- res$matrix
-    mae[[assay_name]] <- se
-    md[["cna_panel_mask_summary"]] <- res$summary
-    S4Vectors::metadata(mae) <- md
+    assay(se) <- res[["matrix"]]
+    mae[[assayName]] <- se
+    md[["maskUnassayedCNA"]] <- res[["summary"]]
+    metadata(mae) <- md
     mae
 }

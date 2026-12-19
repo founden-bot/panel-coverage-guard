@@ -80,9 +80,9 @@ Ready-to-include pipeline modules ship inside this repository:
 
 ## Upstream Ecosystem Contributions
 
-- `cBioPortal/cbioportal-core#244` (patch in `upstream/cbioportal-core-cna-unassayed-zero-warning.patch`)
-- `waldronlab/cBioPortalData#109` (Bioconductor R helper + tests in `upstream/bioconductor-cBioPortalData-maskUnassayedCNA.R`)
-- `MSKCC-Epi-Bio/gnomeR#357` (CNA `-1` asymmetry & `high_level_cna_only = TRUE` dead `cna2` assignment fix)
+- `cBioPortal/cbioportal-core#244`, pull request `cBioPortal/cbioportal-core#245` (its diff in `upstream/cbioportal-core-cna-unassayed-zero-warning.patch`)
+- `waldronlab/cBioPortalData#109`, pull request `waldronlab/cBioPortalData#110` (its `R/maskUnassayedCNA.R` in `upstream/bioconductor-cBioPortalData-maskUnassayedCNA.R`, its tests in `upstream/test_maskUnassayedCNA.R`)
+- `MSKCC-Epi-Bio/gnomeR#357`, pull request `MSKCC-Epi-Bio/gnomeR#358` (CNA `-1` asymmetry & `high_level_cna_only = TRUE` dead `cna2` assignment fix)
 
 ## Citation & Standards Identifiers
 
