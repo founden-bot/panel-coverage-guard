@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install package in editable mode
-        run: python3 -m pip install --no-deps --no-build-isolation -e .
+        run: python3 -m pip install -e .
       - name: Run CLI version and built-in self-test
         run: |
           panel-coverage-guard --version
