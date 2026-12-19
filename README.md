@@ -91,6 +91,10 @@ Ready-to-include pipeline modules ship inside this repository:
 - **FAIRsharing:** `FAIRsharing:9544`
 - **License:** Apache-2.0
 
+### Air-Gapped Clinical Containers & Workflow Modules
+- **Docker / Apptainer:** `docker build -t panel-coverage-guard:2.4.0 . && docker run --rm panel-coverage-guard:2.4.0 --self-test`
+- **Nextflow DSL2 / Snakemake / Bioconda:** Ready-to-use modules and pinned `meta.yaml` recipe in `workflows/` (see `workflows/README.md`).
+
 ## Program 11 Milestone 1 Clinical Validation & Upstream Integrations
 
 - **Live Recruiting Biomarker Trial Assay Guard (`ClinicalTrials.gov v2`, n=98 trials, 38,991 planned patients across `MTAP`, `BRCA2`, `PTEN`, `CDKN2A`, `RB1`):** **294/294 (100.0%)** reflex-IHC recovery across unassayed-panel, low-purity (<30% + CHIP), and plasma ctDNA blind spots with **0/98 (0.0%)** high-purity diploid false promotions.
