@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
 """
-panel_coverage_guard.py - Open Clinical Oncology Panel-Coverage & Silent CNA Zero-Fill Verifier
+panel_coverage_guard.py (v1.4.0) - Open Clinical Oncology Panel-Coverage & Silent CNA Zero-Fill Verifier
 License: Apache-2.0
 Author:  Supercell Research (https://supercell.im/benchmark | DOI: 10.7303/syn79158428)
 
 Problem solved:
   Targeted cancer sequencing matrices distributed in cBioPortal / AACR Project GENIE format
-  (data_CNA.txt) frequently encode genes that were NOT assayed on a patient's sequencing panel
-  as '0' (indistinguishable from a measured diploid/wild-type call). Downstream survival models,
-  biomarker prevalence estimates, and clinical AI benchmarks that treat all '0' cells as measured
-  wild-type silently contaminate diploid control arms with unassayed tumours and introduce
-  sequencing-era and institution collider bias.
+  (data_CNA.txt or data_cna.txt) frequently encode genes that were NOT assayed on a sample's
+  sequencing panel as '0' (indistinguishable from a measured diploid/wild-type call) rather
+  than 'NA'. Downstream survival models, biomarker prevalence estimates, and clinical AI
+  benchmarks that treat all '0' cells as measured wild-type silently contaminate diploid control
+  arms with unassayed tumours and introduce sequencing-era and institution collider bias.
 
 What this tool does (zero external dependencies; Python 3.9+ stdlib only):
-  1. Parses data_clinical_sample.txt (SAMPLE_ID -> SEQ_ASSAY_ID), all data_gene_panel_*.txt
-     assay manifests, and data_CNA.txt (plus optional genomic_information.txt coding territory).
-  2. Classifies every (gene, assay) pair using BOTH declared panel membership AND empirical
-     CNA calling support (whether the assay ever emits a non-zero CNA value for that gene).
-  3. Separates every cell in data_CNA.txt into:
+  1. Supports BOTH AACR GENIE BPC studies (data_CNA.txt + data_clinical_sample.txt SEQ_ASSAY_ID
+     + data_gene_panel_<ASSAY>.txt) AND standard cBioPortal DataHub studies (data_cna.txt +
+     data_gene_panel_matrix.txt / GENE_PANEL + optional --fetch-cbioportal-panels from
+     cbioportal.org/api/gene-panels).
+  2. Enforces HUGO alias safety by default: if a gene absent from a panel's official list shows
+     >=2 empirical non-zero CNA calls on that panel across the study (for example historical
+     symbol renames such as WHSC1L1/NSD3), it is reported under hugoAliasGenesSkipped rather
+     than falsely masked to NA.
+  3. Separates every cell in data_CNA.txt / data_cna.txt into:
        - ASSAYED_ALTERED (non-zero on an assayed panel)
        - MEASURED_DIPLOID_ZERO (0 on an assayed panel)
        - SILENT_ZERO_FILL (0 on an unassayed panel -> masked to NA in cleaned output)
@@ -25,13 +29,22 @@ What this tool does (zero external dependencies; Python 3.9+ stdlib only):
   4. Writes a strictly aggregate-only JSON audit report (zero patient or sample IDs) and
      optionally writes a cleaned, panel-verified data_CNA_verified.txt with silent zero-fills
      replaced by NA.
+  5. Includes --demo-cbioportal <study_id> to stream and audit any public zero-DUA cBioPortal
+     DataHub study (such as msk_chord_2024, msk_met_2021, msk_impact_50k_2026, or pdac_msk_2024)
+     directly in one command with zero local dataset download.
 
 Usage:
+  # Local cBioPortal or GENIE BPC study directory
   python3 panel_coverage_guard.py /path/to/study_dir \
-      --genes MTAP,CDKN2A,ERBB2,FGFR3,BRCA1,PTEN,RB1 \
+      --fetch-cbioportal-panels \
+      --genes MTAP,AGO2,RTEL1,SETDB1,CDKN2A \
       --audit-json coverage_audit.json \
       --out-mask data_CNA_verified.txt
 
+  # One-command zero-DUA public cBioPortal DataHub audit (no login or local files needed)
+  python3 panel_coverage_guard.py --demo-cbioportal msk_chord_2024 --genes MTAP,AGO2,RTEL1,SETDB1
+
+  # Built-in synthetic self-test
   python3 panel_coverage_guard.py --self-test
 """
 
@@ -45,8 +58,12 @@ import json
 import os
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
+VERSION = "1.4.0"
 ZERO_TOKENS = frozenset({"0", "0.0", "-0", "-0.0"})
 NA_TOKENS = frozenset({"", "NA", "NaN", "nan", "NULL", "null", "."})
 
@@ -64,11 +81,21 @@ def read_tsv_rows(path: str) -> Iterable[Dict[str, str]]:
             yield dict(zip(header, parts))
 
 
+def find_cna_file(study_dir: str) -> str:
+    for name in ("data_CNA.txt", "data_cna.txt"):
+        fp = os.path.join(study_dir, name)
+        if os.path.exists(fp):
+            return fp
+    raise FileNotFoundError(f"Missing required CNA matrix (data_CNA.txt or data_cna.txt) in: {study_dir}")
+
+
 def load_panel_gene_lists(study_dir: str) -> Dict[str, Set[str]]:
-    """Load declared gene lists from all data_gene_panel_<ASSAY>.txt files."""
+    """Load declared gene lists from all data_gene_panel_<ASSAY>.txt files (excluding matrix)."""
     panels: Dict[str, Set[str]] = {}
     for fp in sorted(glob.glob(os.path.join(study_dir, "data_gene_panel_*.txt"))):
         base = os.path.basename(fp)
+        if base.lower() == "data_gene_panel_matrix.txt":
+            continue
         assay = base[len("data_gene_panel_") : -len(".txt")]
         genes: Set[str] = set()
         with open(fp, "r", encoding="utf-8", errors="replace") as fh:
@@ -79,22 +106,75 @@ def load_panel_gene_lists(study_dir: str) -> Dict[str, Set[str]]:
                         tok = tok.strip().upper()
                         if tok:
                             genes.add(tok)
-        panels[assay] = genes
+        if genes:
+            panels[assay] = genes
     return panels
 
 
-def load_sample_assays(study_dir: str) -> Dict[str, str]:
-    """Map SAMPLE_ID -> SEQ_ASSAY_ID from data_clinical_sample.txt."""
-    fp = os.path.join(study_dir, "data_clinical_sample.txt")
-    if not os.path.exists(fp):
-        raise FileNotFoundError(f"Missing required file: {fp}")
+def fetch_cbioportal_panel_genes(panel_ids: Iterable[str]) -> Dict[str, Set[str]]:
+    """Fetch official gene lists from public cBioPortal API (/api/gene-panels/{id})."""
+    out: Dict[str, Set[str]] = {}
+    for pid in sorted({p.strip() for p in panel_ids if p and p.strip().upper() != "NA"}):
+        url = f"https://www.cbioportal.org/api/gene-panels/{urllib.parse.quote(pid)}"
+        try:
+            req = urllib.request.Request(
+                url, headers={"Accept": "application/json", "User-Agent": f"panel-coverage-guard/{VERSION}"}
+            )
+            data = json.loads(urllib.request.urlopen(req, timeout=30).read())
+            genes = {g["hugoGeneSymbol"].upper() for g in data.get("genes", []) if g.get("hugoGeneSymbol")}
+            if genes:
+                out[pid] = genes
+        except Exception:
+            continue
+    return out
+
+
+def load_sample_assays(study_dir: str) -> Tuple[Dict[str, str], str]:
+    """
+    Map SAMPLE_ID -> assay/panel ID.
+    Prefers data_gene_panel_matrix.txt (cna/gistic/copy_number_alteration/mutations column),
+    supplemented by data_clinical_sample.txt (SEQ_ASSAY_ID or GENE_PANEL).
+    """
     sample_assay: Dict[str, str] = {}
-    for row in read_tsv_rows(fp):
-        sid = (row.get("SAMPLE_ID") or "").strip()
-        assay = (row.get("SEQ_ASSAY_ID") or "").strip()
-        if sid:
-            sample_assay[sid] = assay
-    return sample_assay
+    sources: List[str] = []
+
+    gpm_path = os.path.join(study_dir, "data_gene_panel_matrix.txt")
+    if os.path.exists(gpm_path):
+        sources.append("data_gene_panel_matrix.txt")
+        with open(gpm_path, "r", encoding="utf-8", errors="replace") as fh:
+            header: Optional[List[str]] = None
+            cna_col: Optional[int] = None
+            for line in fh:
+                if line.startswith("#") or not line.strip():
+                    continue
+                parts = line.rstrip("\r\n").split("\t")
+                if header is None:
+                    header = parts
+                    cna_col = next(
+                        (i for i, h in enumerate(header) if h.lower() in ("cna", "gistic", "copy_number_alteration")),
+                        next((i for i, h in enumerate(header) if h.lower() == "mutations"), None),
+                    )
+                    continue
+                if cna_col is not None and len(parts) > cna_col:
+                    sid = parts[0].strip()
+                    panel = parts[cna_col].strip()
+                    if sid and panel and panel.upper() != "NA":
+                        sample_assay[sid] = panel
+
+    clin_path = os.path.join(study_dir, "data_clinical_sample.txt")
+    if os.path.exists(clin_path):
+        sources.append("data_clinical_sample.txt")
+        for row in read_tsv_rows(clin_path):
+            sid = (row.get("SAMPLE_ID") or "").strip()
+            assay = (row.get("SEQ_ASSAY_ID") or row.get("GENE_PANEL") or "").strip()
+            if sid and sid not in sample_assay:
+                sample_assay[sid] = assay
+
+    if not sources:
+        raise FileNotFoundError(
+            f"Missing both data_gene_panel_matrix.txt and data_clinical_sample.txt in: {study_dir}"
+        )
+    return sample_assay, "+".join(sources)
 
 
 def compute_panel_territories_mb(study_dir: str) -> Dict[str, float]:
@@ -148,21 +228,26 @@ def audit_and_mask_study(
     require_empirical_support: bool = False,
     out_mask_path: Optional[str] = None,
     min_tmb_territory_mb: float = 0.8,
+    fetch_cbioportal_panels: bool = False,
+    skip_hugo_aliases: bool = True,
 ) -> Dict[str, object]:
     """
-    Two-pass streaming audit (and optional NA-masking) of data_CNA.txt against official panel files.
+    Two-pass streaming audit (and optional NA-masking) of data_CNA.txt / data_cna.txt against official panel definitions.
     Returns strictly aggregate-only summary dictionary (zero sample or patient IDs).
     """
-    cna_path = os.path.join(study_dir, "data_CNA.txt")
-    if not os.path.exists(cna_path):
-        raise FileNotFoundError(f"Missing required file: {cna_path}")
-
+    cna_path = find_cna_file(study_dir)
     panels = load_panel_gene_lists(study_dir)
-    sample_assay = load_sample_assays(study_dir)
+    sample_assay, panel_source = load_sample_assays(study_dir)
     territories = compute_panel_territories_mb(study_dir)
 
-    # Pass 1: discover empirical non-zero CNA support per (assay, gene) and samples present in data_CNA.txt
+    if fetch_cbioportal_panels:
+        missing = {p for p in sample_assay.values() if p and p not in panels}
+        if missing:
+            panels.update(fetch_cbioportal_panel_genes(missing))
+
+    # Pass 1: discover empirical non-zero CNA support per (assay, gene) and HUGO alias conflicts
     emp_nonzero: Dict[str, Set[str]] = collections.defaultdict(set)
+    unassayed_nonzero_counts: Dict[str, int] = collections.Counter()
     assay_sample_counts: Dict[str, int] = collections.Counter()
     cna_sample_ids: List[str] = []
     col_assays: List[str] = []
@@ -171,7 +256,7 @@ def audit_and_mask_study(
         header_line = fh.readline().rstrip("\r\n")
         header = header_line.split("\t")
         if len(header) < 2:
-            raise ValueError("data_CNA.txt header has fewer than 2 columns")
+            raise ValueError("CNA matrix header has fewer than 2 columns")
         cna_sample_ids = header[1:]
         col_assays = [sample_assay.get(sid, "") for sid in cna_sample_ids]
         for a in col_assays:
@@ -189,7 +274,14 @@ def audit_and_mask_study(
                 if idx >= len(col_assays):
                     break
                 if v not in ZERO_TOKENS and v not in NA_TOKENS:
-                    emp_nonzero[col_assays[idx]].add(gene)
+                    assay = col_assays[idx]
+                    emp_nonzero[assay].add(gene)
+                    if assay in panels and gene not in panels[assay]:
+                        unassayed_nonzero_counts[gene] += 1
+
+    hugo_alias_skipped = (
+        {g for g, cnt in unassayed_nonzero_counts.items() if cnt >= 2} if skip_hugo_aliases else set()
+    )
 
     cna_sample_set = set(cna_sample_ids)
     total_clinical_samples = len(sample_assay)
@@ -201,9 +293,9 @@ def audit_and_mask_study(
     )
 
     def is_assayed(gene: str, assay: str) -> bool:
-        if not assay:
+        if not assay or assay not in panels:
             return False
-        declared = gene in panels.get(assay, set())
+        declared = gene in panels[assay]
         if not declared:
             return False
         if require_empirical_support:
@@ -224,7 +316,7 @@ def audit_and_mask_study(
                 parts = line.rstrip("\r\n").split("\t")
                 gene_raw = parts[0].strip()
                 gene = gene_raw.upper()
-                in_scope = genes_filter is None or gene in genes_filter
+                in_scope = (genes_filter is None or gene in genes_filter) and (gene not in hugo_alias_skipped)
                 vals = parts[1:]
 
                 if in_scope:
@@ -245,6 +337,8 @@ def audit_and_mask_study(
                         if idx >= len(col_assays):
                             break
                         assay = col_assays[idx]
+                        if assay not in panels:
+                            continue
                         assayed = is_assayed(gene, assay)
                         if v in NA_TOKENS:
                             rec["explicitNa"] += 1
@@ -298,33 +392,129 @@ def audit_and_mask_study(
         }
 
     return {
-        "schemaVersion": "panel-coverage-guard/1.0",
+        "schemaVersion": "panel-coverage-guard/1.4",
+        "version": VERSION,
         "license": "Apache-2.0",
         "generatedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "panelMappingSource": panel_source,
         "requireEmpiricalSupport": require_empirical_support,
         "totalClinicalSamples": total_clinical_samples,
         "cnaMatrixSamples": len(cna_sample_ids),
         "cnaMatrixAbsentSamples": cna_absent_samples,
         "panelsDiscovered": len(panels),
+        "hugoAliasGenesSkipped": sorted(hugo_alias_skipped),
         "tmbUndocumentedSmallPanelSamples": tmb_undoc_samples,
         "panelTerritoriesMb": territories if territories else None,
         "byGene": enriched_genes,
     }
 
 
+def _open_datahub(study_id: str, filename: str):
+    for base in (
+        f"https://media.githubusercontent.com/media/cBioPortal/datahub/master/public/{study_id}/{filename}",
+        f"https://raw.githubusercontent.com/cBioPortal/datahub/master/public/{study_id}/{filename}",
+    ):
+        try:
+            return urllib.request.urlopen(
+                urllib.request.Request(base, headers={"User-Agent": f"panel-coverage-guard/{VERSION}"}),
+                timeout=60,
+            )
+        except urllib.error.HTTPError:
+            continue
+    raise RuntimeError(f"Could not stream {study_id}/{filename} from cBioPortal DataHub")
+
+
+def demo_stream_cbioportal(study_id: str, genes_filter: Optional[Set[str]] = None) -> Dict[str, object]:
+    """Zero-DUA one-command streaming audit of any public cBioPortal DataHub study (no disk download)."""
+    sample_panel: Dict[str, str] = {}
+    panel_counts: Dict[str, int] = collections.Counter()
+    with _open_datahub(study_id, "data_gene_panel_matrix.txt") as resp:
+        hdr = resp.readline().decode("utf-8", errors="replace").rstrip("\r\n").split("\t")
+        cna_col = next(
+            (i for i, h in enumerate(hdr) if h.lower() in ("cna", "gistic", "copy_number_alteration")),
+            next((i for i, h in enumerate(hdr) if h.lower() == "mutations"), 1),
+        )
+        for raw in resp:
+            parts = raw.decode("utf-8", errors="replace").rstrip("\r\n").split("\t")
+            if len(parts) > cna_col:
+                p = parts[cna_col].strip()
+                if p and p.upper() != "NA":
+                    sample_panel[parts[0].strip()] = p
+                    panel_counts[p] += 1
+
+    panels = fetch_cbioportal_panel_genes(panel_counts.keys())
+    known = set(panels.keys())
+    target_genes = genes_filter or {"MTAP", "AGO2", "RTEL1", "SETDB1", "ELF3", "CDKN2A"}
+
+    by_gene: Dict[str, Dict[str, object]] = {}
+    with _open_datahub(study_id, "data_cna.txt") as resp:
+        chdr = resp.readline().decode("utf-8", errors="replace").rstrip("\r\n").split("\t")
+        col_panels = [sample_panel.get(s, "") for s in chdr[1:]]
+        for raw in resp:
+            tab = raw.find(b"\t")
+            if tab < 0:
+                continue
+            gene = raw[:tab].decode("utf-8", errors="replace").strip().upper()
+            if gene not in target_genes:
+                continue
+            vals = raw[tab + 1 :].decode("utf-8", errors="replace").rstrip("\r\n").split("\t")
+            alt = meas0 = sil0 = na = unass_nz = 0
+            for p, v in zip(col_panels, vals):
+                if p not in known:
+                    continue
+                vs = v.strip()
+                assayed = gene in panels[p]
+                if vs in NA_TOKENS:
+                    na += 1
+                elif vs in ZERO_TOKENS:
+                    if assayed:
+                        meas0 += 1
+                    else:
+                        sil0 += 1
+                else:
+                    if assayed:
+                        alt += 1
+                    else:
+                        unass_nz += 1
+            if unass_nz >= 2:
+                continue
+            tot0 = meas0 + sil0
+            by_gene[gene] = {
+                "assayedAltered": alt,
+                "measuredDiploidZero": meas0,
+                "silentZeroFill": sil0,
+                "explicitNa": na,
+                "falseZeroShareOfAllZerosPct": round(100.0 * sil0 / tot0, 2) if tot0 > 0 else 0.0,
+                "naiveAlterationPrevalencePct": round(100.0 * alt / max(1, alt + tot0), 2),
+                "verifiedAlterationPrevalencePct": round(100.0 * alt / max(1, alt + meas0), 2),
+            }
+
+    return {
+        "schemaVersion": "panel-coverage-guard/1.4",
+        "mode": "demo-cbioportal-stream",
+        "studyId": study_id,
+        "datahubUrl": f"https://github.com/cBioPortal/datahub/tree/master/public/{study_id}",
+        "cnaMatrixSamples": len(col_panels),
+        "panelDistribution": dict(sorted(panel_counts.items(), key=lambda kv: -kv[1])),
+        "byGene": by_gene,
+    }
+
+
 def run_self_test() -> None:
-    """Synthetic self-test verifying silent zero-fill detection and NA masking (zero real patient data)."""
+    """Synthetic self-test verifying GENIE BPC + cBioPortal matrix + HUGO alias guard (zero real patient data)."""
     with tempfile.TemporaryDirectory() as td:
-        with open(os.path.join(td, "data_clinical_sample.txt"), "w") as f:
-            f.write("SAMPLE_ID\tSEQ_ASSAY_ID\nS1\tPANEL_LARGE\nS2\tPANEL_LARGE\nS3\tPANEL_SMALL\nS4\tPANEL_SMALL\n")
-        with open(os.path.join(td, "data_gene_panel_PANEL_LARGE.txt"), "w") as f:
-            f.write("stable_id: PANEL_LARGE\ngene_list:\tMTAP\tCDKN2A\n")
-        with open(os.path.join(td, "data_gene_panel_PANEL_SMALL.txt"), "w") as f:
+        with open(os.path.join(td, "data_gene_panel_matrix.txt"), "w", encoding="utf-8") as f:
+            f.write("SAMPLE_ID\tmutations\tcna\nS1\tPANEL_LARGE\tPANEL_LARGE\nS2\tPANEL_LARGE\tPANEL_LARGE\nS3\tPANEL_SMALL\tPANEL_SMALL\nS4\tPANEL_SMALL\tPANEL_SMALL\n")
+        with open(os.path.join(td, "data_gene_panel_PANEL_LARGE.txt"), "w", encoding="utf-8") as f:
+            f.write("stable_id: PANEL_LARGE\ngene_list:\tMTAP\tCDKN2A\tNSD3\n")
+        with open(os.path.join(td, "data_gene_panel_PANEL_SMALL.txt"), "w", encoding="utf-8") as f:
             f.write("stable_id: PANEL_SMALL\ngene_list:\tCDKN2A\n")
-        with open(os.path.join(td, "data_CNA.txt"), "w") as f:
+        with open(os.path.join(td, "data_cna.txt"), "w", encoding="utf-8") as f:
             f.write("Hugo_Symbol\tS1\tS2\tS3\tS4\n")
             f.write("MTAP\t-2\t0\t0\t0\n")
             f.write("CDKN2A\t-2\t0\t-2\t0\n")
+            # WHSC1L1 is an old alias for NSD3 with non-zero calls on PANEL_LARGE -> skipped by alias guard
+            f.write("WHSC1L1\t2\t2\t0\t0\n")
 
         out_mask = os.path.join(td, "data_CNA_verified.txt")
         report = audit_and_mask_study(td, out_mask_path=out_mask)
@@ -337,41 +527,62 @@ def run_self_test() -> None:
         assert cdkn2a["assayedHomdel"] == 2
         assert cdkn2a["measuredDiploidZero"] == 2
         assert cdkn2a["silentZeroFill"] == 0
+        assert "WHSC1L1" in report["hugoAliasGenesSkipped"]
+        assert "WHSC1L1" not in report["byGene"]
 
-        lines = open(out_mask).read().strip().splitlines()
+        with open(out_mask, encoding="utf-8") as fh:
+            lines = fh.read().strip().splitlines()
         assert lines[1] == "MTAP\t-2\t0\tNA\tNA", f"Unexpected masked MTAP row: {lines[1]}"
         assert lines[2] == "CDKN2A\t-2\t0\t-2\t0", f"Unexpected masked CDKN2A row: {lines[2]}"
-    print("SELF-TEST PASS: silent zero-fill detection and NA masking verified cleanly.")
+        assert lines[3] == "WHSC1L1\t2\t2\t0\t0", f"Alias row should be untouched: {lines[3]}"
+    print("SELF-TEST PASS: cBioPortal matrix, GENIE panels, HUGO alias guard, and NA masking verified cleanly.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Audit and mask silent unassayed CNA zero-fills in cBioPortal / AACR GENIE studies."
+        description="Audit and mask silent unassayed CNA zero-fills in cBioPortal and AACR GENIE studies."
     )
-    parser.add_argument("study_dir", nargs="?", help="Directory containing data_CNA.txt, data_clinical_sample.txt, data_gene_panel_*.txt")
-    parser.add_argument("--genes", help="Comma-separated Hugo symbols to audit (default: all genes in data_CNA.txt)")
-    parser.add_argument("--require-empirical", action="store_true", help="Also require >=1 non-zero CNA call per (assay, gene) in the study (recommended only for large/pan-cohort datasets where every assayed gene has non-zero calls)")
+    parser.add_argument("study_dir", nargs="?", help="Directory containing data_CNA.txt/data_cna.txt and panel files")
+    parser.add_argument("--genes", help="Comma-separated Hugo symbols to audit (default: all genes in matrix)")
+    parser.add_argument("--fetch-cbioportal-panels", action="store_true", help="Fetch missing gene-panel definitions from cbioportal.org/api/gene-panels")
+    parser.add_argument("--require-empirical", action="store_true", help="Also require >=1 non-zero CNA call per (assay, gene) in the study")
+    parser.add_argument("--no-alias-guard", action="store_true", help="Disable automatic HUGO alias skip when >=2 non-zero calls appear on unassayed panels")
     parser.add_argument("--audit-json", help="Path to write aggregate-only JSON audit report")
     parser.add_argument("--out-mask", help="Path to write cleaned data_CNA_verified.txt with silent zero-fills replaced by NA")
+    parser.add_argument("--demo-cbioportal", metavar="STUDY_ID", help="Stream-audit a public zero-DUA cBioPortal DataHub study (e.g. msk_chord_2024, pdac_msk_2024)")
     parser.add_argument("--self-test", action="store_true", help="Run built-in synthetic self-test and exit")
     args = parser.parse_args()
 
     if args.self_test:
         run_self_test()
         return
-    if not args.study_dir:
-        parser.error("study_dir is required unless --self-test is passed")
 
     genes_filter = (
         {g.strip().upper() for g in args.genes.split(",") if g.strip()}
         if args.genes
         else None
     )
+
+    if args.demo_cbioportal:
+        report = demo_stream_cbioportal(args.demo_cbioportal, genes_filter=genes_filter)
+        if args.audit_json:
+            with open(args.audit_json, "w", encoding="utf-8") as fh:
+                json.dump(report, fh, indent=2)
+            print(f"Wrote zero-DUA DataHub audit -> {args.audit_json}")
+        else:
+            print(json.dumps(report, indent=2))
+        return
+
+    if not args.study_dir:
+        parser.error("study_dir is required unless --self-test or --demo-cbioportal is passed")
+
     report = audit_and_mask_study(
         args.study_dir,
         genes_filter=genes_filter,
         require_empirical_support=args.require_empirical,
         out_mask_path=args.out_mask,
+        fetch_cbioportal_panels=args.fetch_cbioportal_panels,
+        skip_hugo_aliases=not args.no_alias_guard,
     )
     if args.audit_json:
         with open(args.audit_json, "w", encoding="utf-8") as fh:
