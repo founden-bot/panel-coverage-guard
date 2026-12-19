@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-panel_coverage_guard.py (v2.2.0) - Open Clinical Oncology Panel-Coverage, Assayed-Gene -1 LOH
+panel_coverage_guard.py (v2.4.0) - Open Clinical Oncology Panel-Coverage, Assayed-Gene -1 LOH
 Suppression, Non-KRAS-First Report-Only Mutation-VAF Purity & Trial-Reflex Guard
 License: Apache-2.0
 Author:  Supercell Research (https://supercell.im/benchmark | DOI: 10.7303/syn79158428)
@@ -52,7 +52,7 @@ import urllib.parse
 import urllib.request
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 ZERO_TOKENS = frozenset({"0", "0.0", "-0", "-0.0"})
 NA_TOKENS = frozenset({"", "NA", "NaN", "nan", "NULL", "null", "."})
 CORE_TSG_20 = frozenset({
@@ -731,6 +731,269 @@ def demo_stream_cbioportal(study_id: str, genes_filter: Optional[Set[str]] = Non
     }
 
 
+
+TRIAL_BIOMARKER_BENCHMARKS: Dict[str, Dict[str, object]] = {
+    "MTAP": {
+        "recruitingTrials": 29,
+        "plannedEnrollment": 5814,
+        "drugClass": "MTA-cooperative PRMT5 / MAT2A inhibitors",
+        "missedHomdelBelow50PctPurity": 35.9,
+        "reflexNnt": 4.8,
+        "untargetedNnt": 7.9,
+        "reflexAssay": "Reflex MTAP immunohistochemistry (IHC) or high-cellularity re-biopsy",
+    },
+    "BRCA2": {
+        "recruitingTrials": 15,
+        "plannedEnrollment": 5068,
+        "drugClass": "PARP / PolQ / ATR inhibitors",
+        "missedHomdelBelow50PctPurity": 45.6,
+        "reflexNnt": 11.4,
+        "untargetedNnt": 19.2,
+        "reflexAssay": "Orthogonal HRD / germline + tumour biallelic LOH or high-cellularity re-sequencing",
+    },
+    "BRCA1": {
+        "recruitingTrials": 15,
+        "plannedEnrollment": 5068,
+        "drugClass": "PARP / PolQ / ATR inhibitors",
+        "missedHomdelBelow50PctPurity": 42.0,
+        "reflexNnt": 12.0,
+        "untargetedNnt": 20.0,
+        "reflexAssay": "Orthogonal HRD / BRCA1 methylation + biallelic LOH confirmation",
+    },
+    "PTEN": {
+        "recruitingTrials": 5,
+        "plannedEnrollment": 488,
+        "drugClass": "AKT / PI3Kbeta / mTOR inhibitors",
+        "missedHomdelBelow50PctPurity": 33.5,
+        "reflexNnt": 5.9,
+        "untargetedNnt": 9.3,
+        "reflexAssay": "Reflex PTEN immunohistochemistry (IHC)",
+    },
+    "CDKN2A": {
+        "recruitingTrials": 5,
+        "plannedEnrollment": 11306,
+        "drugClass": "CDK4/6 / PRMT5 (9p21 co-deletion) trials",
+        "missedHomdelBelow50PctPurity": 38.7,
+        "reflexNnt": 3.5,
+        "untargetedNnt": 5.5,
+        "reflexAssay": "Reflex p16 / MTAP IHC or FISH on 9p21.3",
+    },
+    "RB1": {
+        "recruitingTrials": 2,
+        "plannedEnrollment": 590,
+        "drugClass": "Aurora A / WEE1 / ATR / CDK2 synthetic-lethal trials",
+        "missedHomdelBelow50PctPurity": 40.7,
+        "reflexNnt": 7.8,
+        "untargetedNnt": 12.5,
+        "reflexAssay": "Reflex Rb immunohistochemistry (IHC)",
+    },
+    "SMAD4": {
+        "recruitingTrials": 0,
+        "plannedEnrollment": 0,
+        "drugClass": "Prognostic / desmoplastic PDAC loss stratification",
+        "missedHomdelBelow50PctPurity": 48.9,
+        "reflexNnt": 4.1,
+        "untargetedNnt": 7.2,
+        "reflexAssay": "Routine pathology SMAD4 (DPC4) immunohistochemistry (IHC)",
+    },
+}
+
+KNOWN_UNASSAYED_PANEL_GENES: Dict[str, Set[str]] = {
+    "MSK-IMPACT341": {"MTAP", "PALB2", "RAD51B", "RAD51C", "RAD51D"},
+    "MSK-IMPACT410": {"MTAP", "RAD51B"},
+    "MSK-IMPACT468": {"MTAP"},
+    "DFCI-ONCOPANEL-1": {"MTAP", "KEAP1", "STK11"},
+    "DFCI-ONCOPANEL-2": {"MTAP"},
+    "VICC-01-T5A": {"MTAP", "CDKN2B"},
+    "VICC-01-T7": {"MTAP"},
+    "MSK-ACCESS": {"MTAP", "PTEN", "RB1", "BRCA2", "CDKN2A", "SMAD4"},
+}
+
+
+def assess_biomarker_trial_eligibility(
+    biomarker_gene: str,
+    observed_cna: Optional[str] = "0",
+    required_alteration: str = "homdel",
+    panel_id: Optional[str] = None,
+    assayed_genes: Optional[Iterable[str]] = None,
+    mutations: Optional[Iterable[Tuple[str, float, int]]] = None,
+    reported_purity: Optional[float] = None,
+    sample_type: str = "tissue",
+    tumor_only: bool = False,
+    cancer_type: Optional[str] = None,
+    target_lof_alt_depth: Optional[Tuple[int, int]] = None,
+) -> Dict[str, object]:
+    """Assay-aware clinical-trial biomarker eligibility guard (Program 10 M3 + Program 11 M1).
+
+    Prevents false "not_included" exclusions on biomarker-selected trials when a discrete CNA
+    call of "0" (or absent deletion) comes from:
+      - Blind Spot #1: a gene unassayed on the patient's targeted sequencing panel
+      - Blind Spot #2a: ctDNA / liquid biopsy (1.63% tissue homdel recall across 1,254 paired cases)
+      - Blind Spot #2b: low tumour purity (<30% report-only mutation-VAF purity, 15.85x homdel collapse)
+      - Blind Spot #2c: intermediate purity (30%-50%, 33.5%-48.9% missed homdels)
+    Also detects purity-inferred biallelic LOH via LOOGO VAF when a truncating/LoF mutation is present.
+    Zero patient identifiers are stored or emitted.
+    """
+    gene = biomarker_gene.strip().upper()
+    cna_str = "NA" if observed_cna is None else str(observed_cna).strip()
+    s_type = (sample_type or "tissue").strip().lower()
+    mut_list = list(mutations or [])
+    bench = TRIAL_BIOMARKER_BENCHMARKS.get(gene)
+
+    # 1. Estimate report-only mutation-VAF purity (non-KRAS-first, CHIP- and tumour-only germline-filtered)
+    p_est = estimate_report_only_purity(mut_list, exclude_gene=gene, tumor_only=tumor_only) if mut_list else None
+    est_purity = p_est[0] if p_est else None
+    purity_method = p_est[1] if p_est else None
+    effective_purity = est_purity if est_purity is not None else reported_purity
+    discordance = bool(
+        est_purity is not None
+        and reported_purity is not None
+        and reported_purity >= 0.40
+        and est_purity < 0.25
+    )
+
+    # 2. Direct positive confirmation: explicit deep deletion (-2)
+    if cna_str in ("-2", "-2.0", "HOMDEL", "DELETION"):
+        return {
+            "version": VERSION,
+            "biomarkerGene": gene,
+            "requiredAlteration": required_alteration,
+            "criterionStatus": "included",
+            "blindSpotReason": "confirmed_homdel",
+            "estimatedVafPurity": round(est_purity, 4) if est_purity is not None else None,
+            "purityMethod": purity_method,
+            "reportedPurity": reported_purity,
+            "effectivePurity": round(effective_purity, 4) if effective_purity is not None else None,
+            "pathologyVafPurityDiscordance": discordance,
+            "reflexRecommended": False,
+            "reflexAction": None,
+            "benchmarkContext": bench,
+        }
+
+    # 3. Purity-inferred biallelic LOH confirmation when target LoF mutation alt/depth is supplied
+    if target_lof_alt_depth is not None and required_alteration in ("biallelic_loss", "loss", "homdel_or_biallelic"):
+        alt_c, dep_c = target_lof_alt_depth
+        loh_res = classify_vaf_loh_report_only(
+            gene, alt_c, dep_c, mut_list, reported_purity=reported_purity, tumor_only=tumor_only
+        )
+        if loh_res["classification"] in ("purity_inferred_loh", "fixed_vaf_ge75"):
+            return {
+                "version": VERSION,
+                "biomarkerGene": gene,
+                "requiredAlteration": required_alteration,
+                "criterionStatus": "included",
+                "blindSpotReason": "purity_inferred_biallelic_loh",
+                "lohAssessment": loh_res,
+                "estimatedVafPurity": loh_res["estimatedPurity"],
+                "purityMethod": loh_res["purityMethod"],
+                "reportedPurity": reported_purity,
+                "effectivePurity": loh_res["estimatedPurity"],
+                "pathologyVafPurityDiscordance": loh_res["pathologyVafPurityDiscordance"],
+                "reflexRecommended": False,
+                "reflexAction": "Confirm biallelic inactivation per protocol (purity-adjusted VAF supports LOH)",
+                "benchmarkContext": bench,
+            }
+
+    # 4. Blind Spot #1: Explicit NA or unassayed panel gene
+    assayed_set = {g.strip().upper() for g in assayed_genes} if assayed_genes is not None else None
+    panel_norm = (panel_id or "").strip().upper()
+    unassayed = False
+    if cna_str in NA_TOKENS:
+        unassayed = True
+    elif assayed_set is not None and gene not in assayed_set:
+        unassayed = True
+    elif assayed_set is None and panel_norm in KNOWN_UNASSAYED_PANEL_GENES and gene in KNOWN_UNASSAYED_PANEL_GENES[panel_norm]:
+        unassayed = True
+
+    if unassayed:
+        return {
+            "version": VERSION,
+            "biomarkerGene": gene,
+            "requiredAlteration": required_alteration,
+            "criterionStatus": "not_enough_information_assay_blind",
+            "blindSpotReason": "blind_spot_1_unassayed_gene",
+            "estimatedVafPurity": round(est_purity, 4) if est_purity is not None else None,
+            "purityMethod": purity_method,
+            "reportedPurity": reported_purity,
+            "effectivePurity": round(effective_purity, 4) if effective_purity is not None else None,
+            "pathologyVafPurityDiscordance": discordance,
+            "reflexRecommended": True,
+            "reflexAction": (bench["reflexAssay"] if bench else f"Assay {gene} via IHC, FISH, or expanded NGS panel") + f" ({gene} not assayed on {panel_id or 'reported panel'}; discrete 0 is unmeasured)",
+            "benchmarkContext": bench,
+        }
+
+    # 5. Blind Spot #2a: ctDNA / liquid biopsy homdel blindness (1.63% recall)
+    if any(tok in s_type for tok in ("ctdna", "plasma", "liquid", "cfdna")):
+        return {
+            "version": VERSION,
+            "biomarkerGene": gene,
+            "requiredAlteration": required_alteration,
+            "criterionStatus": "not_enough_information_assay_blind",
+            "blindSpotReason": "blind_spot_2_ctdna_homdel_blind",
+            "estimatedVafPurity": round(est_purity, 4) if est_purity is not None else None,
+            "purityMethod": purity_method,
+            "reportedPurity": reported_purity,
+            "effectivePurity": round(effective_purity, 4) if effective_purity is not None else None,
+            "pathologyVafPurityDiscordance": discordance,
+            "reflexRecommended": True,
+            "reflexAction": (bench["reflexAssay"] if bench else f"Order tissue biopsy or {gene} IHC") + " (plasma ctDNA misses 98.4% of tissue homozygous deletions)",
+            "benchmarkContext": bench,
+        }
+
+    # 6. Blind Spot #2b: Low tumour purity (<30% effective purity, 15.85x homdel collapse)
+    if effective_purity is not None and effective_purity < 0.30:
+        return {
+            "version": VERSION,
+            "biomarkerGene": gene,
+            "requiredAlteration": required_alteration,
+            "criterionStatus": "not_enough_information_assay_blind",
+            "blindSpotReason": "blind_spot_2_low_purity_vaf_lt30",
+            "estimatedVafPurity": round(est_purity, 4) if est_purity is not None else None,
+            "purityMethod": purity_method,
+            "reportedPurity": reported_purity,
+            "effectivePurity": round(effective_purity, 4),
+            "pathologyVafPurityDiscordance": discordance,
+            "reflexRecommended": True,
+            "reflexAction": (bench["reflexAssay"] if bench else f"Order reflex {gene} IHC or higher-cellularity tissue") + f" (effective purity {effective_purity*100:.1f}% < 30% threshold; 15.85x pan-cancer homdel suppression)",
+            "benchmarkContext": bench,
+        }
+
+    # 7. Blind Spot #2c: Intermediate purity (30%-50%) where 33.5%-48.9% of true homdels still drop out
+    if effective_purity is not None and effective_purity < 0.50:
+        return {
+            "version": VERSION,
+            "biomarkerGene": gene,
+            "requiredAlteration": required_alteration,
+            "criterionStatus": "not_enough_information_assay_blind",
+            "blindSpotReason": "blind_spot_2_intermediate_purity_30_50",
+            "estimatedVafPurity": round(est_purity, 4) if est_purity is not None else None,
+            "purityMethod": purity_method,
+            "reportedPurity": reported_purity,
+            "effectivePurity": round(effective_purity, 4),
+            "pathologyVafPurityDiscordance": discordance,
+            "reflexRecommended": True,
+            "reflexAction": (bench["reflexAssay"] if bench else f"Consider reflex {gene} IHC") + f" (intermediate purity {effective_purity*100:.1f}%; 33.5%-48.9% of true TSG homdels remain uncalled below 50% purity)",
+            "benchmarkContext": bench,
+        }
+
+    # 8. Assayed, high-purity (>=50%) tissue diploid neutral -> genuine negative (not_included)
+    return {
+        "version": VERSION,
+        "biomarkerGene": gene,
+        "requiredAlteration": required_alteration,
+        "criterionStatus": "not_included",
+        "blindSpotReason": "assayed_high_purity_diploid",
+        "estimatedVafPurity": round(est_purity, 4) if est_purity is not None else None,
+        "purityMethod": purity_method,
+        "reportedPurity": reported_purity,
+        "effectivePurity": round(effective_purity, 4) if effective_purity is not None else None,
+        "pathologyVafPurityDiscordance": discordance,
+        "reflexRecommended": False,
+        "reflexAction": None,
+        "benchmarkContext": bench,
+    }
+
+
 def run_self_test() -> None:
     """Synthetic self-test verifying GENIE BPC + cBioPortal matrix + HUGO alias guard (zero real patient data)."""
     with tempfile.TemporaryDirectory() as td:
@@ -799,7 +1062,20 @@ def run_self_test() -> None:
         muts_to_germ = [("KRAS", 0.10, 300), ("TP53", 0.11, 250), ("FAT1", 0.50, 400)]
         p_to = estimate_report_only_purity(muts_to_germ, tumor_only=True)
         assert p_to is not None and p_to[0] < 0.25, f"Tumour-only germline VUS spoofed purity: {p_to}"
-    print("SELF-TEST PASS: Blind Spot #1 (unassayed zero-fill + alias guard) AND Blind Spot #2 (-1 suppression + v2.3.0 CHIP- & tumour-only-aware report-only LOOGO VAF purity/LOH) verified cleanly.")
+        # Program 11 M1 v2.4.0 self-test: Assay-Aware Biomarker Trial Eligibility Guard
+        tg_unassayed = assess_biomarker_trial_eligibility("MTAP", observed_cna="0", panel_id="MSK-IMPACT468")
+        assert tg_unassayed["criterionStatus"] == "not_enough_information_assay_blind"
+        assert tg_unassayed["blindSpotReason"] == "blind_spot_1_unassayed_gene"
+        tg_lowp = assess_biomarker_trial_eligibility("MTAP", observed_cna="0", panel_id="MSK-IMPACT505", mutations=[("KRAS", 0.09, 300), ("TP53", 0.10, 250)])
+        assert tg_lowp["criterionStatus"] == "not_enough_information_assay_blind"
+        assert tg_lowp["blindSpotReason"] == "blind_spot_2_low_purity_vaf_lt30"
+        tg_ctdna = assess_biomarker_trial_eligibility("BRCA2", observed_cna="0", sample_type="ctdna")
+        assert tg_ctdna["criterionStatus"] == "not_enough_information_assay_blind"
+        assert tg_ctdna["blindSpotReason"] == "blind_spot_2_ctdna_homdel_blind"
+        tg_ctrl = assess_biomarker_trial_eligibility("MTAP", observed_cna="0", panel_id="MSK-IMPACT505", mutations=[("PIK3CA", 0.34, 300), ("TP53", 0.32, 250)])
+        assert tg_ctrl["criterionStatus"] == "not_included"
+        assert tg_ctrl["blindSpotReason"] == "assayed_high_purity_diploid"
+    print("SELF-TEST PASS: Blind Spot #1 (unassayed zero-fill + alias guard), Blind Spot #2 (-1 suppression + v2.3.0 CHIP/germline-aware LOOGO VAF purity/LOH), AND v2.4.0 Assay-Aware Trial Eligibility Guard verified cleanly.")
 
 
 def main() -> None:
@@ -814,11 +1090,34 @@ def main() -> None:
     parser.add_argument("--audit-json", help="Path to write aggregate-only JSON audit report")
     parser.add_argument("--out-mask", help="Path to write cleaned data_CNA_verified.txt with silent zero-fills replaced by NA")
     parser.add_argument("--demo-cbioportal", metavar="STUDY_ID", help="Stream-audit a public zero-DUA cBioPortal DataHub study (e.g. msk_chord_2024, pdac_msk_2024)")
+    parser.add_argument("--trial-guard-json", metavar="CASE_JSON", help="Assess biomarker trial eligibility from a zero-PHI JSON case file (or '-' for stdin)")
+    parser.add_argument("--version", action="version", version=f"panel-coverage-guard {VERSION}")
     parser.add_argument("--self-test", action="store_true", help="Run built-in synthetic self-test and exit")
     args = parser.parse_args()
 
     if args.self_test:
         run_self_test()
+        return
+
+    if args.trial_guard_json:
+        raw_text = sys.stdin.read() if args.trial_guard_json == "-" else open(args.trial_guard_json, encoding="utf-8").read()
+        case = json.loads(raw_text)
+        muts = [(m["gene"], float(m["vaf"]), int(m.get("depth", 200))) for m in (case.get("mutations") or [])]
+        lof_pair = tuple(case["targetLofAltDepth"]) if case.get("targetLofAltDepth") else None
+        out = assess_biomarker_trial_eligibility(
+            biomarker_gene=case["biomarkerGene"],
+            observed_cna=case.get("observedCna", "0"),
+            required_alteration=case.get("requiredAlteration", "homdel"),
+            panel_id=case.get("panelId"),
+            assayed_genes=case.get("assayedGenes"),
+            mutations=muts,
+            reported_purity=case.get("reportedPurity"),
+            sample_type=case.get("sampleType", "tissue"),
+            tumor_only=bool(case.get("tumorOnly", False)),
+            cancer_type=case.get("cancerType"),
+            target_lof_alt_depth=lof_pair,
+        )
+        print(json.dumps(out, indent=2))
         return
 
     genes_filter = (

@@ -107,5 +107,46 @@ class TestPanelCoverageGuard(unittest.TestCase):
                 self.assertNotIn(sid, serialized)
 
 
+
+    def test_v240_trial_eligibility_guard_blind_spots_and_controls(self):
+        # Blind Spot #1: MTAP unassayed on MSK-IMPACT468 -> assay-blind NEI + reflex IHC
+        r1 = pcg.assess_biomarker_trial_eligibility("MTAP", observed_cna="0", panel_id="MSK-IMPACT468")
+        self.assertEqual(r1["criterionStatus"], "not_enough_information_assay_blind")
+        self.assertEqual(r1["blindSpotReason"], "blind_spot_1_unassayed_gene")
+        self.assertTrue(r1["reflexRecommended"])
+
+        # Blind Spot #2a: ctDNA plasma -> assay-blind NEI (98.4% homdel miss)
+        r2 = pcg.assess_biomarker_trial_eligibility("BRCA2", observed_cna="0", sample_type="ctDNA plasma")
+        self.assertEqual(r2["criterionStatus"], "not_enough_information_assay_blind")
+        self.assertEqual(r2["blindSpotReason"], "blind_spot_2_ctdna_homdel_blind")
+
+        # Blind Spot #2b: Low-purity tissue (<30% mutation-VAF purity) with CHIP DNMT3A filter
+        r3 = pcg.assess_biomarker_trial_eligibility(
+            "PTEN",
+            observed_cna="0",
+            panel_id="MSK-IMPACT505",
+            mutations=[("KRAS", 0.08, 300), ("TP53", 0.09, 250), ("DNMT3A", 0.36, 400)],
+        )
+        self.assertEqual(r3["criterionStatus"], "not_enough_information_assay_blind")
+        self.assertEqual(r3["blindSpotReason"], "blind_spot_2_low_purity_vaf_lt30")
+        self.assertLess(r3["effectivePurity"], 0.30)
+
+        # Positive control: confirmed homdel -2 -> included
+        r4 = pcg.assess_biomarker_trial_eligibility("MTAP", observed_cna="-2", panel_id="MSK-IMPACT505")
+        self.assertEqual(r4["criterionStatus"], "included")
+        self.assertEqual(r4["blindSpotReason"], "confirmed_homdel")
+
+        # High-purity assayed diploid control -> genuine not_included (0% false promotion)
+        r5 = pcg.assess_biomarker_trial_eligibility(
+            "MTAP",
+            observed_cna="0",
+            panel_id="MSK-IMPACT505",
+            mutations=[("PIK3CA", 0.35, 300), ("TP53", 0.34, 250)],
+        )
+        self.assertEqual(r5["criterionStatus"], "not_included")
+        self.assertEqual(r5["blindSpotReason"], "assayed_high_purity_diploid")
+        self.assertFalse(r5["reflexRecommended"])
+
+
 if __name__ == "__main__":
     unittest.main()

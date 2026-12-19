@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "panel-coverage-guard"
+version = "2.4.0"
+description = "Zero-dependency clinical oncology guard for silent unassayed CNA zero-fills, hemizygous -1 LOH suppression, report-only mutation-VAF purity, and assay-aware biomarker trial eligibility."
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.9"
+authors = [
+  {name = "Supercell Research (O-mega Enterprise, Inc.)", email = "hello@supercell.im"}
+]
+keywords = [
+  "bioinformatics",
+  "precision-oncology",
+  "cbioportal",
+  "aacr-genie",
+  "copy-number-variation",
+  "tumor-purity",
+  "clinical-trials",
+  "loh"
+]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Science/Research",
+  "Intended Audience :: Healthcare Industry",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Bio-Informatics"
+]
+dependencies = []
+
+[project.scripts]
+panel-coverage-guard = "panel_coverage_guard:main"
+
+[project.urls]
+Homepage = "https://supercell.im/benchmark"
+Repository = "https://github.com/founden-bot/panel-coverage-guard"
+Documentation = "https://supercell.im/open-benchmark/v1/Supercell_Open_Clinical_Oncology_Benchmark_v1.5.pdf"
+Archive = "https://doi.org/10.7303/syn79158428"
+
+[tool.setuptools]
+py-modules = ["panel_coverage_guard"]

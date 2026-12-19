@@ -1,47 +1,25 @@
 cff-version: 1.2.0
-message: "If you use Supercell Open Clinical Oncology Benchmark v1.4 or its scoring harness in your research, please cite it using the permanent DataCite DOI below."
-type: dataset
-title: "Supercell Open Clinical Oncology Benchmark v1.4"
-version: "1.4.0"
-date-released: "2026-12-19"
-doi: "10.7303/syn79158428"
-url: "https://supercell.im/benchmark"
-repository-artifact: "https://www.synapse.org/Synapse:syn79158428"
-license: "CC-BY-NC-4.0"
+title: "panel-coverage-guard: Clinical Oncology Panel-Coverage, LOH/Purity, and Assay-Aware Trial Eligibility Guard"
+message: "If you use panel-coverage-guard or the Supercell Open Clinical Oncology Benchmark in your work, please cite this software and DataCite DOI 10.7303/syn79158428."
+type: software
 authors:
   - name: "Supercell Research (O-mega Enterprise, Inc.)"
-    website: "https://supercell.im"
-keywords:
-  - "precision oncology"
-  - "molecular tumour board"
-  - "clinical decision support"
-  - "MSK-CHORD"
-  - "complete-loss zygosity"
-  - "homozygous deletion"
-  - "PTEN"
-  - "MTAP"
-  - "KEAP1"
+    email: "hello@supercell.im"
+    website: "https://supercell.im/benchmark"
+version: "2.4.0"
+date-released: "2026-12-19"
+license: Apache-2.0
+repository-code: "https://github.com/founden-bot/panel-coverage-guard"
+url: "https://supercell.im/benchmark"
 identifiers:
   - type: doi
     value: "10.7303/syn79158428"
-    description: "Permanent DataCite DOI minted via Sage Bionetworks Synapse (syn79158428)"
-  - type: url
-    value: "https://bio.tools/supercell_oncology_benchmark"
-    description: "ELIXIR bio.tools bioinformatics registry entry (biotools:supercell_oncology_benchmark)"
-  - type: url
-    value: "https://fairsharing.org/9544"
-    description: "FAIRsharing life-sciences database registry entry (FAIRsharing:9544)"
-references:
-  - type: dataset
-    title: "Cybergenic Preclinical Model Fidelity and Complete-Loss TSG Zygosity Atlas"
-    doi: "10.57967/hf/12552"
-    url: "https://cybergenic.im/fidelity-atlas"
-  - type: article
-    title: "AACR Project GENIE: Powering Precision Medicine through an International Consortium"
-    journal: "Cancer Discovery"
-    year: 2017
-    volume: 7
-    issue: 8
-    start: 818
-    end: 831
-    doi: "10.1158/2159-8290.CD-17-0151"
+    description: "Supercell Open Clinical Oncology Benchmark on Sage Bionetworks Synapse"
+keywords:
+  - precision-oncology
+  - cbioportal
+  - aacr-genie
+  - copy-number-variation
+  - tumor-purity
+  - clinical-trials
+  - loh
