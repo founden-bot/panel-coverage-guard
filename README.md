@@ -53,6 +53,18 @@ Across all **7,402 patients** in all 6 approved AACR Project GENIE BPC Public co
 
 Direct inspection of `cBioPortal/cbioportal-core` (`scripts/importer/validateData.py`, `CNADiscreteValidator.checkValue()` lines 1219-1245 and `validate_data_relations()` lines 5230-5318) confirms that discrete CNA values and `GENE_PANEL_MATRIX` / `data_gene_panel_*.txt` manifests are validated independently with no cross-check warning when unassayed genes are encoded as `0`.
 
+### Cross-Institution Replication (Non-MSK Dana-Farber OncoPanel) & Upstream Patches
+
+Silent unassayed CNA zero-fill is not specific to MSK-IMPACT:
+- **Dana-Farber Cancer Institute (`crc_orion_2024`, 0 MSK samples, `DFCI-ONCOPANEL-1/2/3/3.1`)**: 5,900 strict silent zeros across 142 genes (`BARD1`, `CASP8`, `CALR`, etc.) vs 117 explicit `NA`s. Reproduce in one command:
+  ```bash
+  python3 panel_coverage_guard.py --demo-cbioportal crc_orion_2024 --genes BARD1,CASP8,CALR,KRAS
+  ```
+- **Hybrid ctDNA + tissue studies (`nsclc_ctdx_msk_2022`, `paired_bladder_2022`, `msk_access_2021`)**: simultaneously write 459,506 explicit `NA`s for off-panel liquid biopsy (`ACCESS129`) alongside 130,258 silent `0`s for off-panel tissue `IMPACT` versions in the exact same `data_cna.txt` files (9-cohort combined 2017-2026 total: **122,848 samples**, **4,460,156 strict silent zeros**).
+- **Live `cbioportal.org/api` propagation**: 67/67 (100%) queried off-panel cells across `crc_orion_2024_cna`, `pdac_msk_2024_cna`, and `msk_met_2021_cna` return `"alteration": 0`.
+- **Upstream `cBioPortal/cbioportal-core` validator patch (`#244`)**: [`upstream/cbioportal-core-cna-unassayed-zero-warning.patch`](upstream/cbioportal-core-cna-unassayed-zero-warning.patch) (passes 174/174 upstream unit tests; [issue #244](https://github.com/cBioPortal/cbioportal-core/issues/244)).
+- **Upstream Bioconductor `cBioPortalData` R helper**: [`upstream/bioconductor-cBioPortalData-maskUnassayedCNA.R`](upstream/bioconductor-cBioPortalData-maskUnassayedCNA.R) + base-R unit suite [`upstream/test_maskUnassayedCNA.R`](upstream/test_maskUnassayedCNA.R) (5/5 passing in R 4.6.1).
+
 ## Local Usage (cBioPortal DataHub & AACR GENIE BPC)
 
 ```bash
