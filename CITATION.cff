@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 title: "panel-coverage-guard: Zero-Dependency Apache 2.0 Verifier for Silent Unassayed CNA Zero-Fills in cBioPortal and AACR GENIE BPC"
-message: "If you use panel-coverage-guard or the 7,402-patient silent zero-fill survival distortion atlas, please cite this release and its DataCite DOI."
+message: "If you use panel-coverage-guard or the silent zero-fill survival distortion atlases, please cite this release and its DataCite DOI."
 type: software
-version: "1.3.0"
+version: "1.4.0"
 date-released: "2026-12-19"
 license: Apache-2.0
 doi: 10.7303/syn79158428
@@ -24,6 +24,11 @@ references:
     doi: 10.7303/syn79158428
     url: "https://www.synapse.org/Synapse:syn79158428"
     year: 2026
+  - type: article
+    title: "Automated real-world data integration improves cancer outcome prediction"
+    journal: "Nature"
+    year: 2024
+    doi: "10.1038/s41586-024-08167-5"
   - type: article
     title: "AACR Project GENIE: Powering Precision Medicine through an International Consortium"
     journal: "Cancer Discovery"
