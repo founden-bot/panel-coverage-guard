@@ -3,7 +3,7 @@ message: "If you use Supercell Open Clinical Oncology Benchmark v1.4 or its scor
 type: dataset
 title: "Supercell Open Clinical Oncology Benchmark v1.4"
 version: "1.4.0"
-date-released: "2026-12-18"
+date-released: "2026-12-19"
 doi: "10.7303/syn79158428"
 url: "https://supercell.im/benchmark"
 repository-artifact: "https://www.synapse.org/Synapse:syn79158428"
