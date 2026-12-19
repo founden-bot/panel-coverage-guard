@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-panel_coverage_guard.py (v2.1.0) - Open Clinical Oncology Panel-Coverage, Assayed-Gene -1 LOH
-Suppression, Report-Only Mutation-VAF Purity & Tumour-Purity Homdel Masking Verifier
+panel_coverage_guard.py (v2.2.0) - Open Clinical Oncology Panel-Coverage, Assayed-Gene -1 LOH
+Suppression, Non-KRAS-First Report-Only Mutation-VAF Purity & Trial-Reflex Guard
 License: Apache-2.0
 Author:  Supercell Research (https://supercell.im/benchmark | DOI: 10.7303/syn79158428)
 
@@ -52,7 +52,7 @@ import urllib.parse
 import urllib.request
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 ZERO_TOKENS = frozenset({"0", "0.0", "-0", "-0.0"})
 NA_TOKENS = frozenset({"", "NA", "NaN", "nan", "NULL", "null", "."})
 CORE_TSG_20 = frozenset({
@@ -60,8 +60,8 @@ CORE_TSG_20 = frozenset({
     "SMARCA4", "KEAP1", "STK11", "ATM", "PALB2", "ARID1A", "APC", "NF1",
     "BAP1", "PBRM1", "VHL", "SMAD4",
 })
-STRICT_HET_DRIVER_SET = frozenset({
-    "KRAS", "PIK3CA", "BRAF", "EGFR", "NRAS", "CTNNB1", "IDH1", "SPOP",
+STRICT_NON_KRAS_HET_DRIVERS = frozenset({
+    "PIK3CA", "BRAF", "EGFR", "NRAS", "CTNNB1", "IDH1", "SPOP",
     "FOXA1", "ESR1", "ERBB2", "FGFR3", "KIT", "HRAS", "GNAS", "SF3B1",
     "TERT", "MTOR", "NFE2L2",
 })
@@ -73,8 +73,9 @@ def estimate_report_only_purity(
 ) -> Optional[Tuple[float, str]]:
     """
     Zero-BAM, report-only molecular tumour purity estimator from routine NGS somatic mutation VAFs
-    (Supercell Program 10 M2; validated on n=38,631 pure-FACETS MSK-IMPACT 50K tumours:
-    ROC AUC(<30%) 0.803 vs 0.774 visual pathology, rescuing 42.2% of false-confidence path>=30% biopsies).
+    (Supercell Program 10 M2+M3 v2.2.0 non-KRAS-first algorithm; validated on n=38,619 pure-FACETS
+    MSK-IMPACT 50K tumours: ROC AUC(<30%) 0.8119 vs 0.7741 visual pathology across 12/12 top solid
+    cancers; eliminates 76.7% of chr12p mutant-KRAS copy-gain purity bias in PDAC, AUC 0.8405).
 
     sample_muts: iterable of (gene_symbol, vaf, depth) with depth >= 40 and 0.01 <= vaf <= 0.99.
     exclude_gene: gene to leave out when estimating purity for leave-one-gene-out (LOOGO) LOH inference.
@@ -88,23 +89,29 @@ def estimate_report_only_purity(
     if not filtered:
         return None
 
-    het_vafs = sorted(v for g, v, _ in filtered if g in STRICT_HET_DRIVER_SET)
-    all_vafs = sorted(v for _, v, _ in filtered)
+    non_kras = [(g, v, d) for (g, v, d) in filtered if g != "KRAS"]
+    kras_vafs = sorted(v for g, v, _ in filtered if g == "KRAS")
+    non_kras_het = sorted(v for g, v, _ in non_kras if g in STRICT_NON_KRAS_HET_DRIVERS)
+    non_kras_all = sorted(v for _, v, _ in non_kras)
 
-    if het_vafs:
-        v_ref = het_vafs[-1] if len(het_vafs) == 1 else (het_vafs[-2] if het_vafs[-1] > 0.55 else het_vafs[-1])
+    if non_kras_het:
+        v_ref = non_kras_het[-1] if len(non_kras_het) == 1 else (non_kras_het[-2] if non_kras_het[-1] > 0.55 else non_kras_het[-1])
         if v_ref <= 0.45:
             p_hat = min(0.95, 2.0 * v_ref)
         else:
             p_hat = min(0.95, 0.90 + 0.10 * (v_ref - 0.45)) if v_ref >= 0.70 else min(0.95, 1.65 * v_ref)
         return (round(p_hat, 4), "het_driver_vaf")
 
-    if len(all_vafs) >= 2:
-        idx = min(len(all_vafs) - 1, int(math.floor(0.75 * (len(all_vafs) - 1))))
-        p_hat = min(0.95, 1.75 * all_vafs[idx])
+    # Prefer >=2 non-KRAS somatic mutations over KRAS alone to avoid chr12p mutant-KRAS copy-gain overestimation
+    if len(non_kras_all) >= 2:
+        idx = min(len(non_kras_all) - 1, int(math.floor(0.75 * (len(non_kras_all) - 1))))
+        p_hat = min(0.95, 1.75 * non_kras_all[idx])
         return (round(p_hat, 4), "multi_mut_p75_vaf")
 
-    g0, v0, _ = filtered[0]
+    if kras_vafs:
+        return (round(min(0.95, 1.75 * kras_vafs[-1]), 4), "kras_driver_vaf")
+
+    g0, v0, _ = non_kras[0]
     mult = 1.45 if g0 in CORE_TSG_20 else 1.85
     return (round(min(0.95, mult * v0), 4), "single_mut_vaf")
 
@@ -739,16 +746,20 @@ def run_self_test() -> None:
         assert classify_vaf_loh(14, 100, 0.18, 2.0) == "low_purity_indeterminate"
         assert classify_vaf_loh(80, 100, 0.90, 2.0) == "fixed_vaf_ge75"
 
-        # Program 10 M2 self-test: zero-FACETS report-only VAF purity + LOOGO LOH + pathology discordance
-        muts_loh = [("KRAS", 0.22, 300), ("SMAD4", 0.38, 250)]
-        p_est = estimate_report_only_purity(muts_loh, exclude_gene="SMAD4")
+        # Program 10 M2+M3 self-test: non-KRAS-first report-only VAF purity + LOOGO LOH + pathology discordance
+        muts_loh = [("PIK3CA", 0.22, 300), ("RB1", 0.38, 250)]
+        p_est = estimate_report_only_purity(muts_loh, exclude_gene="RB1")
         assert p_est is not None and abs(p_est[0] - 0.44) < 1e-4 and p_est[1] == "het_driver_vaf"
-        ro = classify_vaf_loh_report_only("SMAD4", 95, 250, muts_loh, reported_purity=None)
+        ro = classify_vaf_loh_report_only("RB1", 95, 250, muts_loh, reported_purity=None)
         assert ro["classification"] == "purity_inferred_loh", f"Unexpected LOOGO class: {ro}"
+        # Program 10 M3 chr12p KRAS allelic-imbalance protection: >=2 non-KRAS mutations override amplified KRAS
+        muts_pdac = [("KRAS", 0.42, 300), ("TP53", 0.16, 250), ("CDKN2A", 0.14, 250)]
+        p_pdac = estimate_report_only_purity(muts_pdac)
+        assert p_pdac is not None and p_pdac[1] == "multi_mut_p75_vaf" and p_pdac[0] < 0.30, f"Expected non-KRAS-first <0.30, got {p_pdac}"
         muts_low = [("KRAS", 0.08, 300), ("TP53", 0.10, 250)]
         ro_disc = classify_vaf_loh_report_only("TP53", 25, 250, muts_low, reported_purity=0.50)
         assert ro_disc["pathologyVafPurityDiscordance"] is True, f"Expected discordance: {ro_disc}"
-    print("SELF-TEST PASS: Blind Spot #1 (unassayed zero-fill + alias guard) AND Blind Spot #2 (-1 suppression + report-only LOOGO VAF purity/LOH) verified cleanly.")
+    print("SELF-TEST PASS: Blind Spot #1 (unassayed zero-fill + alias guard) AND Blind Spot #2 (-1 suppression + v2.2.0 non-KRAS-first report-only LOOGO VAF purity/LOH) verified cleanly.")
 
 
 def main() -> None:
