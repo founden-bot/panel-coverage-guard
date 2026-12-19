@@ -1,0 +1,47 @@
+{% set name = "panel-coverage-guard" %}
+{% set version = "2.4.0" %}
+
+package:
+  name: {{ name|lower }}
+  version: {{ version }}
+
+source:
+  url: https://github.com/founden-bot/panel-coverage-guard/releases/download/v{{ version }}/panel_coverage_guard-{{ version }}.tar.gz
+  sha256: c735b7380d053dd969278afbc778dabeaa0143646a978be391aa178020cb86c9
+
+build:
+  noarch: python
+  number: 0
+  entry_points:
+    - panel-coverage-guard = panel_coverage_guard.cli:main
+  script: {{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation
+  run_exports:
+    - {{ pin_subpackage('panel-coverage-guard', max_pin="x") }}
+
+requirements:
+  host:
+    - python >=3.9
+    - setuptools >=61
+    - pip
+  run:
+    - python >=3.9
+
+test:
+  imports:
+    - panel_coverage_guard
+  commands:
+    - panel-coverage-guard --version
+    - panel-coverage-guard --self-test
+
+about:
+  home: https://github.com/founden-bot/panel-coverage-guard
+  doc_url: https://supercell.im/benchmark
+  license: Apache-2.0
+  license_family: APACHE
+  license_file: LICENSE
+  summary: "Zero-dependency guard for cBioPortal/GENIE unassayed CNA zero-fill, -1 LOH/purity/ctDNA homdel masking, and assay-aware biomarker trial eligibility."
+
+extra:
+  identifiers:
+    - doi:10.7303/syn79158428
+    - biotools:supercell_oncology_benchmark
