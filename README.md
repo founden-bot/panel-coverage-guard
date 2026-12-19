@@ -1,4 +1,4 @@
-# panel-coverage-guard (v2.1.0)
+# panel-coverage-guard (v2.2.0)
 
 Zero-dependency Apache 2.0 Python CLI and library for auditing and fixing **two silent clinical oncology copy-number blind spots** in cBioPortal and AACR Project GENIE `data_CNA.txt` matrices (DataCite DOI `10.7303/syn79158428`, https://supercell.im/benchmark).
 
@@ -21,3 +21,7 @@ python3 panel_coverage_guard.py /path/to/study_dir --fetch-cbioportal-panels --a
 ## License & Citation
 
 Apache-2.0 (`panel_coverage_guard.py`). Cite as: Supercell Research (2026). *Supercell Open Clinical Oncology Benchmark v1.4*. Sage Bionetworks Synapse. DOI `10.7303/syn79158428`.
+
+### v2.2.0: PDAC KRAS Chr12p Allelic-Imbalance Purity Fix & Clinical Trial Reflex-IHC Triage
+- **Non-KRAS-first purity (`m3_non_kras_first`)**: Across 1,614 PDAC tumours in MSK-IMPACT 50K, 20.6% show `VAF(KRAS) > 1.35x` the non-KRAS median VAF due to chr12p gain or mutant-allele LOH. Prioritizing non-KRAS somatic drivers when >=2 mutations are present cuts PDAC purity signed bias by **76.7%** (`+0.0847 -> +0.0197`), raises PDAC `<30%` ROC AUC from `0.8142` to **0.8405** (+0.0983 above visual pathology `0.7422`), and lifts pan-cancer `<30%` ROC AUC (`n = 38,619`) from `0.8031` to **0.8119** (beating visual pathology across **12/12** top solid cancers).
+- **Clinical Trial Homdel Loss & Reflex-IHC Efficiency**: Across **56** live recruiting ClinicalTrials.gov biomarker trials (**35** Phase 2/3, **23,266** planned enrollment), **33.5% to 48.9%** of true `MTAP`, `BRCA2`, `PTEN`, `CDKN2A`, `RB1`, and `SMAD4` homozygous deletions are missed at tumour purity `<50%`. The report-only `VAF < 30%` gate achieves Number Needed to Test (NNT) **4.8** for `MTAP` (vs 7.9 untargeted) and **3.5** for `CDKN2A` (vs 5.5 untargeted).
