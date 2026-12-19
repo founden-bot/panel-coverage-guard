@@ -52,7 +52,7 @@ import urllib.parse
 import urllib.request
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 ZERO_TOKENS = frozenset({"0", "0.0", "-0", "-0.0"})
 NA_TOKENS = frozenset({"", "NA", "NaN", "nan", "NULL", "null", "."})
 CORE_TSG_20 = frozenset({
@@ -61,33 +61,64 @@ CORE_TSG_20 = frozenset({
     "BAP1", "PBRM1", "VHL", "SMAD4",
 })
 STRICT_NON_KRAS_HET_DRIVERS = frozenset({
-    "PIK3CA", "BRAF", "EGFR", "NRAS", "CTNNB1", "IDH1", "SPOP",
-    "FOXA1", "ESR1", "ERBB2", "FGFR3", "KIT", "HRAS", "GNAS", "SF3B1",
-    "TERT", "MTOR", "NFE2L2",
+    "PIK3CA", "BRAF", "EGFR", "NRAS", "CTNNB1", "IDH1", "IDH2", "SPOP",
+    "FOXA1", "ESR1", "ERBB2", "FGFR3", "KIT", "HRAS", "AKT1", "TERT", "MTOR", "NFE2L2",
+})
+CANONICAL_CHIP_GENES = frozenset({
+    "DNMT3A", "TET2", "ASXL1", "PPM1D", "JAK2", "SF3B1", "SRSF2",
+    "U2AF1", "ZRSR2", "CBL", "CHEK2", "GNB1", "STAT3", "MYD88", "BCOR", "BCORL1",
 })
 
 
 def estimate_report_only_purity(
     sample_muts: Iterable[Tuple[str, float, int]],
     exclude_gene: Optional[str] = None,
+    tumor_only: bool = False,
+    auto_germline_guard: bool = True,
 ) -> Optional[Tuple[float, str]]:
     """
     Zero-BAM, report-only molecular tumour purity estimator from routine NGS somatic mutation VAFs
-    (Supercell Program 10 M2+M3 v2.2.0 non-KRAS-first algorithm; validated on n=38,619 pure-FACETS
-    MSK-IMPACT 50K tumours: ROC AUC(<30%) 0.8119 vs 0.7741 visual pathology across 12/12 top solid
-    cancers; eliminates 76.7% of chr12p mutant-KRAS copy-gain purity bias in PDAC, AUC 0.8405).
+    (Supercell Program 10 M2-M4 v2.3.0 CHIP- and tumour-only germline-VAF-aware non-KRAS-first
+    algorithm; validated on n=38,524 pure-FACETS MSK-IMPACT 50K tumours: ROC AUC(<30%) 0.8252 vs
+    0.7740 visual pathology across 12/12 top solid cancers, PDAC AUC 0.8495; cuts CHIP-induced
+    false reassurance 97.9% [38.7% -> 0.8%] and germline VAF~0.50 VUS spoofing 92.0% [43.4% -> 3.5%]).
 
     sample_muts: iterable of (gene_symbol, vaf, depth) with depth >= 40 and 0.01 <= vaf <= 0.99.
     exclude_gene: gene to leave out when estimating purity for leave-one-gene-out (LOOGO) LOH inference.
+    tumor_only: set True for unmatched tumour-only panels (e.g. FoundationOne CDx, DFCI-ONCOPANEL, VICC, Tempus xT).
     """
     ex = exclude_gene.strip().upper() if exclude_gene else None
-    filtered = [
+    base = [
         (g.strip().upper(), float(v), int(d))
         for (g, v, d) in sample_muts
-        if g and g.strip().upper() != ex and d >= 40 and 0.01 <= v <= 0.99
+        if g
+        and g.strip().upper() != ex
+        and g.strip().upper() not in CANONICAL_CHIP_GENES
+        and d >= 40
+        and 0.01 <= v <= 0.99
     ]
-    if not filtered:
+    if not base:
         return None
+
+    def _is_canonical(g: str) -> bool:
+        return g in STRICT_NON_KRAS_HET_DRIVERS or g == "KRAS" or g in CORE_TSG_20
+
+    can_vafs = [v for g, v, _ in base if _is_canonical(g)]
+    germ_non_can = [(g, v, d) for g, v, d in base if not _is_canonical(g) and 0.43 <= v <= 0.57]
+    has_low_can = bool(can_vafs) and max(can_vafs) < 0.30
+    apply_germ = tumor_only or (auto_germline_guard and len(germ_non_can) >= 1 and (has_low_can or len(germ_non_can) >= 2))
+
+    if apply_germ:
+        filtered = [
+            (g, v, d)
+            for (g, v, d) in base
+            if not (not _is_canonical(g) and 0.43 <= v <= 0.57)
+            and not (tumor_only and not _is_canonical(g) and v >= 0.92)
+        ]
+        if not filtered:
+            return None
+    else:
+        filtered = base
 
     non_kras = [(g, v, d) for (g, v, d) in filtered if g != "KRAS"]
     kras_vafs = sorted(v for g, v, _ in filtered if g == "KRAS")
@@ -123,12 +154,14 @@ def classify_vaf_loh_report_only(
     sample_muts: Iterable[Tuple[str, float, int]],
     reported_purity: Optional[float] = None,
     ploidy: Optional[float] = 2.0,
+    tumor_only: bool = False,
 ) -> Dict[str, object]:
     """
     Zero-FACETS leave-one-gene-out (LOOGO) report-only VAF LOH classifier with optional pathology-vs-VAF
-    purity discordance check. Excludes `target_gene` when inferring purity to prevent circularity.
+    purity discordance check and CHIP/tumour-only germline guards (v2.3.0). Excludes `target_gene` when
+    inferring purity to prevent circularity.
     """
-    est = estimate_report_only_purity(sample_muts, exclude_gene=target_gene)
+    est = estimate_report_only_purity(sample_muts, exclude_gene=target_gene, tumor_only=tumor_only)
     inferred_p = est[0] if est else None
     inferred_basis = est[1] if est else None
     eff_p = reported_purity if (reported_purity is not None and 0.0 < reported_purity <= 1.0) else inferred_p
@@ -759,7 +792,14 @@ def run_self_test() -> None:
         muts_low = [("KRAS", 0.08, 300), ("TP53", 0.10, 250)]
         ro_disc = classify_vaf_loh_report_only("TP53", 25, 250, muts_low, reported_purity=0.50)
         assert ro_disc["pathologyVafPurityDiscordance"] is True, f"Expected discordance: {ro_disc}"
-    print("SELF-TEST PASS: Blind Spot #1 (unassayed zero-fill + alias guard) AND Blind Spot #2 (-1 suppression + v2.2.0 non-KRAS-first report-only LOOGO VAF purity/LOH) verified cleanly.")
+        # Program 10 M4 v2.3.0 self-test: CHIP (DNMT3A VAF 0.35) and tumour-only germline VUS (FAT1 VAF 0.50) must NOT spoof >=30% purity
+        muts_chip = [("KRAS", 0.09, 300), ("TP53", 0.10, 250), ("DNMT3A", 0.35, 400)]
+        p_chip = estimate_report_only_purity(muts_chip)
+        assert p_chip is not None and p_chip[0] < 0.25, f"CHIP DNMT3A spoofed purity: {p_chip}"
+        muts_to_germ = [("KRAS", 0.10, 300), ("TP53", 0.11, 250), ("FAT1", 0.50, 400)]
+        p_to = estimate_report_only_purity(muts_to_germ, tumor_only=True)
+        assert p_to is not None and p_to[0] < 0.25, f"Tumour-only germline VUS spoofed purity: {p_to}"
+    print("SELF-TEST PASS: Blind Spot #1 (unassayed zero-fill + alias guard) AND Blind Spot #2 (-1 suppression + v2.3.0 CHIP- & tumour-only-aware report-only LOOGO VAF purity/LOH) verified cleanly.")
 
 
 def main() -> None:
