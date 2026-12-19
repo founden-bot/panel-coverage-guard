@@ -90,3 +90,10 @@ Ready-to-include pipeline modules ship inside this repository:
 - **ELIXIR bio.tools:** `biotools:supercell_oncology_benchmark`
 - **FAIRsharing:** `FAIRsharing:9544`
 - **License:** Apache-2.0
+
+## Program 11 Milestone 1 Clinical Validation & Upstream Integrations
+
+- **Live Recruiting Biomarker Trial Assay Guard (`ClinicalTrials.gov v2`, n=98 trials, 38,991 planned patients across `MTAP`, `BRCA2`, `PTEN`, `CDKN2A`, `RB1`):** **294/294 (100.0%)** reflex-IHC recovery across unassayed-panel, low-purity (<30% + CHIP), and plasma ctDNA blind spots with **0/98 (0.0%)** high-purity diploid false promotions.
+- **Criterion-Level Trial Eligibility Precision (`TREC Clinical Trials` & `TrialGPT`, `doi:10.1038/s41467-024-53081-z`):** Lifted 100%-judged TrialGPT 9-cancer human-physician P@10 from `0.2667` to **0.6444** (`NDCG@10` `0.7263`) and held-out TREC CT 2023 condensed cP@10' from `0.64` to **0.72** (`6/50` cross-family blind exclusions, 0 forced).
+- **Upstream Open-Source PRs:** `MSKCC-Epi-Bio/gnomeR#358` (fixes verified `high_level_cna_only = TRUE` dead assignment in `.cna_gene_binary()` referencing `#357`), with `waldronlab/cBioPortalData` (`#109`) and `cBioPortal/cbioportal-core` (`#244`) patch branches ready.
+- **Standards Registries:** DataCite DOI `10.7303/syn79158428`, ELIXIR `biotools:supercell_oncology_benchmark` (v1.6.0), `FAIRsharing:9544` (`SC-OCB`), and live zero-PHI verifier at `https://supercell.im/benchmark#interactive-guard`.
