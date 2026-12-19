@@ -1,0 +1,211 @@
+diff --git a/scripts/importer/validateData.py b/scripts/importer/validateData.py
+index 230a244..b0e6b83 100644
+--- a/scripts/importer/validateData.py
++++ b/scripts/importer/validateData.py
+@@ -56,6 +56,8 @@ PATIENTS_WITH_SAMPLES = None
+ mutation_sample_ids = None
+ mutation_file_sample_ids = set()
+ sample_ids_panel_dict = {}
++# CNA (discrete) gene panel per sample, filled by GenePanelMatrixValidator
++cna_sample_ids_panel_dict = {}
+ 
+ # resource globals
+ RESOURCE_DEFINITION_DICTIONARY = {}
+@@ -1221,9 +1223,59 @@ class CNADiscreteValidator(CNAValidator):
+ 
+     ALLOWED_VALUES = ['-2', '-1.5', '-1', '0', '1', '2'] + GenewiseFileValidator.NULL_VALUES
+ 
++    # how many (gene, panel) pairs to name in the aggregated warning
++    UNASSAYED_ZERO_REPORT_PAIRS = 10
++
++    def __init__(self, *args, **kwargs):
++        super(CNADiscreteValidator, self).__init__(*args, **kwargs)
++        self._current_gene = None
++        self._panel_gene_sets = {}
++        self._unassayed_zero_counts = {}
++
++    def parseFeatureColumns(self, nonsample_col_vals):
++        """Remember the gene of the current row for the unassayed-zero check."""
++        feature_id = super(CNADiscreteValidator, self).parseFeatureColumns(nonsample_col_vals)
++        self._current_gene = feature_id
++        return feature_id
++
++    def _cna_panel_for_column(self, col_index):
++        """Return the CNA gene panel of the sample in this column, or None."""
++        sample_index = col_index - self.num_nonsample_cols
++        if sample_index < 0 or sample_index >= len(self.sampleIds):
++            return None
++        panel_id = cna_sample_ids_panel_dict.get(self.sampleIds[sample_index])
++        if panel_id is None:
++            panel_id = self.meta_dict.get('gene_panel')
++        return panel_id
++
++    def _gene_is_off_panel(self, panel_id):
++        """True when the current gene is known not to be on this targeted panel."""
++        if (self._current_gene is None or not panel_id or
++                panel_id in ('NA', 'WGS', 'WXS', 'WXS/WGS') or
++                not self.portal.gene_panel_list or
++                panel_id not in self.portal.gene_panel_list):
++            return False
++        genes = self._panel_gene_sets.get(panel_id)
++        if genes is None:
++            genes = set()
++            for gene in self.portal.gene_panel_list[panel_id]:
++                genes.add(gene)
++                try:
++                    genes.add(int(gene))
++                except (ValueError, TypeError):
++                    pass
++            self._panel_gene_sets[panel_id] = genes
++        gene = self._current_gene
++        try:
++            gene = int(gene)
++        except (ValueError, TypeError):
++            pass
++        return gene not in genes
++
+     def checkValue(self, value, col_index):
+         """Check a value in a sample column."""
+-        if value.strip() not in self.ALLOWED_VALUES:
++        stripped = value.strip()
++        if stripped not in self.ALLOWED_VALUES:
+             if self.logger.isEnabledFor(logging.ERROR):
+                 self.logger.error(
+                     'Invalid CNA value: possible values are [%s]',
+@@ -1231,9 +1283,33 @@ class CNADiscreteValidator(CNAValidator):
+                     extra={'line_number': self.line_number,
+                            'column_number': col_index + 1,
+                            'cause': value})
++            return
++        # 0 means a measured diploid call; a gene the sample's panel did not
++        # assay should be NA, otherwise it is silently counted as wild-type
++        if stripped == '0':
++            panel_id = self._cna_panel_for_column(col_index)
++            if self._gene_is_off_panel(panel_id):
++                key = (self._current_gene, panel_id)
++                self._unassayed_zero_counts[key] = self._unassayed_zero_counts.get(key, 0) + 1
++
++    def _report_unassayed_zeros(self):
++        if not self._unassayed_zero_counts:
++            return
++        total = sum(self._unassayed_zero_counts.values())
++        top = sorted(self._unassayed_zero_counts.items(), key=lambda kv: -kv[1])
++        top = top[:self.UNASSAYED_ZERO_REPORT_PAIRS]
++        pairs = ', '.join('%s on %s (%d)' % (gene, panel, count) for (gene, panel), count in top)
++        self.logger.warning(
++            '%d discrete CNA values are 0 for genes that are not on the '
++            'sample\'s CNA gene panel. 0 means a measured diploid call; use NA '
++            'for genes a panel did not assay, otherwise unassayed samples are '
++            'counted as wild-type. Most affected (Entrez gene id on panel, count)',
++            total,
++            extra={'cause': pairs})
+ 
+     def validate(self):
+         super(CNADiscreteValidator, self).validate()
++        self._report_unassayed_zeros()
+         if 'pd_annotations_filename' in self.meta_dict:
+             study_dir = os.path.dirname(self.filename)
+             meta_dict = dict(self.meta_dict)
+@@ -3339,6 +3415,7 @@ class GenePanelMatrixValidator(Validator):
+         self.mutation_profile_column = None
+         self.gene_panel_sample_ids = {}
+         self.mutation_stable_id_index = None
++        self.cna_stable_id_index = None
+ 
+     def checkHeader(self, data):
+         num_errors = super(GenePanelMatrixValidator, self).checkHeader(data)
+@@ -3355,6 +3432,12 @@ class GenePanelMatrixValidator(Validator):
+                 mutation_stable_id = study_meta_dictionary[genetic_profile]['stable_id']
+                 self.mutation_stable_id_index = data.index(mutation_stable_id)
+ 
++            # Extract the discrete CNA stable ID, used to check unassayed genes encoded as 0
++            if study_meta_dictionary[genetic_profile]['genetic_alteration_type'] == 'COPY_NUMBER_ALTERATION' and \
++                    study_meta_dictionary[genetic_profile]['datatype'] == 'DISCRETE' and \
++                    study_meta_dictionary[genetic_profile]['stable_id'] in data:
++                self.cna_stable_id_index = data.index(study_meta_dictionary[genetic_profile]['stable_id'])
++
+             # Extract the stable IDs for genetic profiles that use the gene_panel property
+             if 'gene_panel' in study_meta_dictionary[genetic_profile]:
+                 property_in_meta_file_list.append(study_meta_dictionary[genetic_profile]['stable_id'])
+@@ -3400,6 +3483,10 @@ class GenePanelMatrixValidator(Validator):
+             # Check whether sample ID is in clinical sample IDs
+             self.checkSampleId(sample_id, self.cols.index('SAMPLE_ID'))
+ 
++            # Remember the discrete CNA panel of this sample (sample ID removed, so subtract 1)
++            if self.cna_stable_id_index is not None:
++                cna_sample_ids_panel_dict[sample_id] = data[self.cna_stable_id_index - 1]
++
+             # If stable id is mutation and value not NA, check whether sample ID is in sequenced case list
+             if self.mutation_stable_id_index is not None:
+                 sample_ids_panel_dict[sample_id] = data[self.mutation_stable_id_index - 1]
+@@ -5564,6 +5651,9 @@ def validate_study(study_dir, portal_instance, logger, relaxed_mode, strict_maf_
+ 
+     global DEFINED_SAMPLE_IDS
+     global DEFINED_SAMPLE_ATTRIBUTES
++
++    # discrete CNA gene panels per sample belong to this study only
++    cna_sample_ids_panel_dict.clear()
+     global PATIENTS_WITH_SAMPLES
+     global RESOURCE_DEFINITION_DICTIONARY, RESOURCE_CONTRACT_KEYS
+     global RESOURCE_PATIENTS_WITH_SAMPLES
+@@ -5769,6 +5859,7 @@ def validate_study(study_dir, portal_instance, logger, relaxed_mode, strict_maf_
+ 
+     # additional validation between meta files, after all meta files are processed
+     validate_data_relations(validators_by_meta_type, logger)
++    cna_sample_ids_panel_dict.clear()
+     logger.info('Validation complete')
+ 
+ 
+diff --git a/tests/test_data/data_cna_on_panel_genes.txt b/tests/test_data/data_cna_on_panel_genes.txt
+new file mode 100644
+index 0000000..dcb1215
+--- /dev/null
++++ b/tests/test_data/data_cna_on_panel_genes.txt
+@@ -0,0 +1,4 @@
++Hugo_Symbol	Entrez_Gene_Id	TCGA-A1-A0SB-01	TCGA-A1-A0SD-01	TCGA-A1-A0SE-01	TCGA-A1-A0SH-01	TCGA-A2-A04U-01
++TP53	7157	0	-2	0	0	0
++BRCA1	672	0	0	NA	-1	0
++ATM	472	0	0	0	0	2
+diff --git a/tests/unit_tests_validate_data.py b/tests/unit_tests_validate_data.py
+index da9e5fb..d8ef93f 100755
+--- a/tests/unit_tests_validate_data.py
++++ b/tests/unit_tests_validate_data.py
+@@ -901,6 +901,38 @@ class FeatureWiseValuesTestCase(PostClinicalDataFileTestCase):
+         for record in record_list:
+             self.assertLessEqual(record.levelno, logging.INFO)
+ 
++    def test_discrete_cna_unassayed_zero_warning(self):
++        """Warn once when genes absent from the sample's CNA panel are encoded as 0.
++
++        None of the genes in this file are on TESTPANEL1, so every 0 is a gene the
++        panel did not assay and should have been NA (15 cells); NA and non-zero
++        values are not counted.
++        """
++        self.logger.setLevel(logging.WARNING)
++        record_list = self.validate('data_cna_genecol_presence_both.txt',
++                                    validateData.CNADiscreteValidator,
++                                    extra_meta_fields={'gene_panel': 'TESTPANEL1'})
++        self.assertEqual(1, len(record_list))
++        record = record_list[0]
++        self.assertEqual(logging.WARNING, record.levelno)
++        self.assertIn('15 discrete CNA values are 0', record.getMessage())
++        self.assertIn('on TESTPANEL1 (2)', record.cause)
++
++    def test_discrete_cna_on_panel_zero_no_warning(self):
++        """Zeros for genes that are on the sample's CNA panel are measured calls."""
++        self.logger.setLevel(logging.WARNING)
++        record_list = self.validate('data_cna_on_panel_genes.txt',
++                                    validateData.CNADiscreteValidator,
++                                    extra_meta_fields={'gene_panel': 'TESTPANEL1'})
++        self.assertEqual(0, len(record_list))
++
++    def test_discrete_cna_without_panel_no_warning(self):
++        """Without any CNA gene panel information, zeros are not questioned."""
++        self.logger.setLevel(logging.WARNING)
++        record_list = self.validate('data_cna_genecol_presence_both.txt',
++                                    validateData.CNADiscreteValidator)
++        self.assertEqual(0, len(record_list))
++
+     def test_repeated_gene(self):
+         """Test if a warning is issued and the line is skipped if duplicate.
+ 
